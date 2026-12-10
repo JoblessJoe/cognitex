@@ -15,14 +15,19 @@
  * @module dsh-compact-now
  */
 
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
-import { freezeMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
 import { compactRange } from './compact.js'
+import {
+  anchorPath, completedCountOf, createStallTracker, currentTodos, firstUserText,
+  renderAnchorFile, renderAnchorInjection, readAnchorFile, writeAnchorFile,
+} from './anchor.js'
+import { apply as applyLoopGuard } from './loop-guard.js'
 import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
 import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
@@ -77,6 +82,19 @@ export const Config = z.object({
   summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Compaction headroom and summary cap. Default 16384; false = leave the engine alone.'),
   adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).volatile().description('Learn from recall_output which output is safe to hide sooner.'),
   summaryHints: z.union([z.boolean(), z.string()]).volatile().description('Add a short hint telling the summarizer what to keep. false = off.'),
+  anchor: off(z.object({
+    enabled: z.boolean(),
+    dir: z.string(),
+    everySteps: z.natural().min(3).max(200),
+    stallSteps: z.natural().min(2).max(100),
+  })).volatile().description('Durable goal anchor: a Markdown file outside the conversation holding the verbatim goal + plan, re-injected after compaction and periodically so a long task cannot drift. false = off.'),
+  loopGuard: off(z.object({
+    window: z.natural().min(5).max(100),
+    warnOn: z.natural().min(2).max(10),
+    denyOn: z.natural().min(2).max(10),
+    errorRepeats: z.natural().min(2).max(10),
+    alternationMin: z.natural().min(3).max(20),
+  })).volatile().description('Loop guard v2: warn then deny on repeated (near-)identical calls, alternating A-B-A-B runs, and retrying failed calls. false = off (dsh-loop-breaker v1 does not need to be installed).'),
 })
 
 /** Plain values of a config whose live fields are `Volatile` references (`.get()`); plain configs pass through. */
@@ -343,6 +361,7 @@ function body(ctx, config) {
       }
       try {
         const result = await compactAgent(ctx, compaction, exec.agent, exec.signal)
+        if (result.compacted) anchorHooks.compacted(exec.agent)
         // T4: after a successful compaction, tell the model what it can still
         // recall — the ids of results still masked on the surface (append-only,
         // cache-safe; the summary prompt itself is owned by the engine).
@@ -524,6 +543,59 @@ function body(ctx, config) {
   const summaryHints = parseSummaryHints(config.summaryHints)
   const warn = msg => (ctx.logger?.warn ?? console.warn).call(ctx.logger ?? console, msg)
   const info = msg => (ctx.logger?.info ?? console.log).call(ctx.logger ?? console, msg)
+
+  // --- 0b. task anchor (see anchor.js) -------------------------------------
+  // The conversation's own compaction checkpoint is written by the weak session
+  // model, and range selection does not pin the original goal message, so the
+  // goal gets paraphrased away and the agent drifts. The anchor moves the goal
+  // OUTSIDE the conversation: a Markdown file scaffolded verbatim at session
+  // start (while context is small), refreshed at safe points, re-injected after
+  // compaction and every `everySteps` steps, and checked for survival after
+  // each compaction. The checkpoint/summaryHints stay as defense-in-depth.
+  const anchorCfg = config.anchor === false
+    ? { enabled: false }
+    : { enabled: true, dir: join(homedir(), '.dsh', 'anchors'), everySteps: 15, stallSteps: 8, ...(config.anchor ?? {}) }
+  if (anchorCfg.enabled) {
+    if (!(Number.isInteger(anchorCfg.everySteps) && anchorCfg.everySteps >= 3)) {
+      throw new Error(`smart-compaction: anchor.everySteps must be an integer >= 3 (got ${anchorCfg.everySteps})`)
+    }
+    if (!(Number.isInteger(anchorCfg.stallSteps) && anchorCfg.stallSteps >= 2)) {
+      throw new Error(`smart-compaction: anchor.stallSteps must be an integer >= 2 (got ${anchorCfg.stallSteps})`)
+    }
+    if (typeof anchorCfg.dir !== 'string' || anchorCfg.dir === '') {
+      throw new Error('smart-compaction: anchor.dir must be a non-empty string')
+    }
+  }
+  // Per-agent anchor state: last step, last seen usage percent (to spot a
+  // compaction by its drop), the verbatim goal fragment (to verify a summary
+  // kept it), the stall tracker, and injection bookkeeping.
+  const anchorState = new WeakMap()
+  // Hooks filled in by the anchor section below (no-ops when anchor is off):
+  // `tick(agent, step, isBoundary)` per pre-step; `compacted(agent)` after any
+  // compaction so the next pre-step re-injects the anchor.
+  const anchorHooks = { tick: () => {}, compacted: () => {} }
+  const normalizeText = t => String(t ?? '').replace(/\s+/g, ' ').trim()
+  const goalFragment = text => {
+    const n = normalizeText(text)
+    return n.length <= 80 ? n : n.slice(0, 80)
+  }
+  /** True when some message on the surface still contains the goal fragment. */
+  function goalSurvived(session, fragment) {
+    if (!fragment) return true
+    const needle = fragment.toLowerCase()
+    for (const seq of session.surface.nodes) {
+      const event = session.eventAt(seq)
+      if (event === undefined) continue
+      const message = session.deriveEventMessage(event)
+      if (!message || !Array.isArray(message.content)) continue
+      const text = message.content
+        .filter(b => b?.type === 'text' && typeof b.text === 'string')
+        .map(b => b.text).join(' ').toLowerCase()
+      if (text.includes(needle)) return true
+    }
+    return false
+  }
+  const anchorOf = agent => anchorPath(anchorCfg.dir, agent.session.id)
 
   // --- 1. engine tune (see engine-tune.js) --------------------------------
   // compaction-basic's 65,536-token headroom pulls its trigger down to ~33-45%
@@ -777,6 +849,129 @@ function body(ctx, config) {
     })
   }
 
+  // --- 7b. task anchor: scaffold, refresh, stall watch (see anchor.js) -----
+  if (anchorCfg.enabled) {
+    /**
+     * Per-step anchor bookkeeping, called from the prepend pre-step listener
+     * (so it runs before compaction-basic's pressure check):
+     *  - first step of a session: scaffold the file from the FIRST user message
+     *    (verbatim, while context is still small and the model is sharp);
+     *  - at a safe boundary (todo completed / agent idle): refresh Current
+     *    step, success criteria and Updated — never the Goal or the model's
+     *    Why/decisions, which only the user may change;
+     *  - every step: feed the stall tracker (completed-count frozen).
+     */
+    const anchorTick = (agent, step, isBoundary) => {
+      const session = agent.session
+      let st = anchorState.get(agent)
+      if (!st) {
+        anchorState.set(agent, st = {
+          step: 0, lastPercent: undefined, compactedFlag: false, goalFragment: null,
+          stall: createStallTracker({ stallSteps: anchorCfg.stallSteps }),
+          lastInjectStep: 0, lastStallInject: 0, lastCompleted: 0,
+        })
+      }
+      st.step = step
+      const path = anchorOf(agent)
+      const todos = currentTodos(session)
+      if (!existsSync(path)) {
+        const goal = firstUserText(session)
+        if (goal) {
+          st.goalFragment = goalFragment(goal)
+          const ok = writeAnchorFile(path, renderAnchorFile({ existing: null, goalText: goal, todos, step, now: Date.now() }))
+          if (ok) info(`smart-compaction: task anchor scaffolded at ${path}`)
+          else warn(`smart-compaction: could not write the task anchor at ${path}`)
+        }
+      } else if (isBoundary) {
+        const existing = readAnchorFile(path)
+        const next = renderAnchorFile({ existing, goalText: null, todos, step, now: Date.now() })
+        if (existing !== null && next !== existing) writeAnchorFile(path, next)
+      }
+      const completed = completedCountOf(todos)
+      st.lastCompleted = completed
+      st.stalled = st.stall.observe(completed, step)
+    }
+
+    /**
+     * What to inject this step, or null. Priority: post-compaction (the
+     * checkpoint is exactly where the goal gets paraphrased away) > stall >
+     * periodic. Compaction is detected by our own flag OR by a >15-point usage
+     * drop (catches core's emergency compaction too).
+     */
+    const anchorInjection = (agent, step) => {
+      const st = anchorState.get(agent)
+      if (!st) return null
+      const path = anchorOf(agent)
+      const file = readAnchorFile(path)
+      if (file === null) return null
+      const usage = usageOf(ctx, agent.session)
+      const percent = usage?.percentUsed
+      const dropped = st.lastPercent !== undefined && typeof percent === 'number' && st.lastPercent - percent > 15
+      if (typeof percent === 'number') st.lastPercent = percent
+      const compacted = st.compactedFlag || dropped
+      st.compactedFlag = false
+      if (compacted) {
+        // Verify the checkpoint actually kept the goal; a small summarizer
+        // paraphrasing it away is the exact failure this whole anchor exists for.
+        if (st.goalFragment && !goalSurvived(agent.session, st.goalFragment)) {
+          warn('smart-compaction: the compaction summary lost the goal — re-injecting the anchor')
+        }
+        st.lastInjectStep = step
+        return renderAnchorInjection(file, { mode: 'compaction' })
+      }
+      if (st.stalled && step - st.lastStallInject >= anchorCfg.stallSteps) {
+        st.lastStallInject = step
+        return renderAnchorInjection(file, { mode: 'stall', stalledSteps: st.stall.stalledSteps, completed: st.lastCompleted })
+      }
+      if (step - st.lastInjectStep >= anchorCfg.everySteps) {
+        st.lastInjectStep = step
+        return renderAnchorInjection(file, { mode: 'periodic' })
+      }
+      return null
+    }
+
+    // Injection listener: NOT prepended, so it runs after the compaction
+    // listener above has rewritten history; the anchor lands at the END of the
+    // admitted batch (U-curve: edges get the model's attention). Same splice
+    // pattern as dsh's own agent-instructions plugin.
+    ctx.on('agent/pre-step', async ({ agent, messages, step, signal }, next) => {
+      const decision = await next()
+      try {
+        if (!agent || signal?.aborted || decision.kind === 'reject') return decision
+        const text = anchorInjection(agent, step)
+        if (!text) return decision
+        const message = createUserMessage({
+          content: [{ type: 'text', text }],
+          source: { kind: 'smart-compaction-anchor' },
+        })
+        const lastClaimed = decision.messages.findLastIndex(m => messages.includes(m))
+        return { ...decision, messages: decision.messages.toSpliced(lastClaimed + 1, 0, message) }
+      } catch {
+        return decision
+      }
+    })
+
+    // Expose the two hooks for the compaction listener and the compact_now tool.
+    anchorHooks.tick = anchorTick
+    anchorHooks.compacted = agent => {
+      const st = anchorState.get(agent)
+      if (st) st.compactedFlag = true
+    }
+  }
+
+  // --- 7c. loop guard (see loop-guard.js) ----------------------------------
+  // v2 replaces dsh-loop-breaker v1: near-dup detection, a warn rung before
+  // the deny rung, alternation (A-B-A-B) detection, and error-blind retries.
+  // Listeners are registered on this plugin's own ctx, so a volatile settings
+  // change (which remounts body()) disposes and re-registers them cleanly.
+  if (config.loopGuard !== false) {
+    try {
+      applyLoopGuard(ctx, config.loopGuard ?? {})
+    } catch (error) {
+      warn(`smart-compaction: loop guard failed to start: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
   // --- 8. nudges (see nudge.js) ------------------------------------------
   // Tell the model when it is close to the threshold; it picks the moment.
   if (config.nudge !== false) {
@@ -812,7 +1007,7 @@ function body(ctx, config) {
   // `prepend`: everything here must land before compaction-basic's own
   // pre-step pressure check, so that check sees the tuned config and the
   // masked history (same ordering trick as dsh-compaction-policy).
-  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, step, signal }, next) => {
     if (!agent || signal?.aborted) return next()
     let compaction
     let contextWindow
@@ -823,6 +1018,15 @@ function body(ctx, config) {
       if (compaction && contextWindow) diagnose(compaction, agent, contextWindow)
     } catch (error) {
       warn(`smart-compaction: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    // Anchor bookkeeping runs first (before any compaction): scaffold on the
+    // first step, refresh at a safe boundary, feed the stall tracker.
+    const wasBoundary = atSafePoint.has(agent)
+    try {
+      anchorHooks.tick(agent, step, wasBoundary)
+    } catch (error) {
+      warn(`smart-compaction: anchor tick failed: ${error instanceof Error ? error.message : String(error)}`)
     }
 
     // Safe point: compact past safeRatio. On a shared KV pool also compact at
@@ -846,7 +1050,8 @@ function body(ctx, config) {
       if (!overSafePointRatio(usage(), ratio)) return next()
       if (share) info(`smart-compaction: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
       info(`smart-compaction: safe-point compaction (${safe ? 'safe point' : share ? 'shared-pool backstop' : 'hard backstop'}, ratio ${ratio})`)
-      await compactAgent(ctx, compaction, agent, signal, budget)
+      const result = await compactAgent(ctx, compaction, agent, signal, budget)
+      if (result?.compacted) anchorHooks.compacted(agent)
     } catch (error) {
       // Never break the turn: core's own pressure trigger is still the backstop.
       warn(`smart-compaction: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`)

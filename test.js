@@ -1000,3 +1000,203 @@ main().catch((error) => {
   assert.deepEqual(snapshot({ a: { get: () => 1 }, b: 2, c: { x: 1 } }), { a: 1, b: 2, c: { x: 1 } }, 'snapshot resolves volatile refs')
   console.log('nudge ok')
 }
+
+// anchor: goal capture, file render/preserve, injection, stall tracker
+{
+  const {
+    anchorPath, firstUserText, currentTodos, currentStep, completedCountOf,
+    parseAnchorSections, renderAnchorFile, renderAnchorInjection,
+    writeAnchorFile, readAnchorFile, createStallTracker,
+    SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_CURRENT, SEC_DECISIONS,
+  } = await import('./anchor.js')
+
+  const userMsg = (text, source) => ({
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text }], ...(source ? { source } : {}) } },
+  })
+
+  // firstUserText: skips harness-injected baselines, returns the human's message.
+  {
+    const session = makeLiveSession([
+      userMsg('<baseline> injected instructions</baseline>', { kind: 'agent-instructions', baseline: true }),
+      userMsg('research how to optimize small models'),
+      userMsg('a later follow-up'),
+    ])
+    assert.equal(firstUserText(session), 'research how to optimize small models', 'first human message wins over baseline')
+    const syntheticOnly = makeLiveSession([
+      userMsg('injected', { kind: 'agent-instructions' }),
+      userMsg('nudge text', { kind: 'repeat-tool-reminder' }),
+    ])
+    assert.equal(firstUserText(syntheticOnly), 'injected', 'falls back to first when all synthetic')
+    assert.equal(firstUserText(makeLiveSession([])), null, 'empty session -> null')
+  }
+
+  // currentTodos: last-write-wins; currentStep prefers in_progress.
+  {
+    const session = makeLiveSession([
+      { type: 'todo/write', data: { todos: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'pending' }] } },
+      { type: 'todo/write', data: { todos: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'in_progress' }, { content: 'c', status: 'pending' }] } },
+    ])
+    const todos = currentTodos(session)
+    assert.equal(completedCountOf(todos), 1)
+    assert.equal(currentStep(todos).content, 'b', 'in_progress preferred')
+    assert.equal(currentTodos(makeLiveSession([])), null, 'no todos -> null')
+  }
+
+  // renderAnchorFile: first write scaffolds; second write preserves user text, goal never changes.
+  {
+    const todos = [
+      { content: 'research', status: 'completed' },
+      { content: 'build anchor', status: 'in_progress' },
+      { content: 'wire it in', status: 'pending' },
+    ]
+    const first = renderAnchorFile({ existing: null, goalText: 'build me a goal anchor', todos, step: 12, now: 0, percentUsed: 40 })
+    assert.ok(first.includes('build me a goal anchor'), 'goal verbatim')
+    assert.ok(first.includes(SEC_WHY) && first.includes('_(model: fill in'), 'why template present')
+    assert.ok(first.includes('- **build anchor** *(in progress)*'), 'current step rendered')
+    assert.ok(first.includes('- wire it in'), 'derived success lists pending todos')
+    assert.ok(!first.includes('- research'), 'completed todos not in success criteria')
+
+    // User edited Why + decisions; goal must stay verbatim.
+    const edited = first
+      .replace('_(model: fill in one or two sentences at the first safe point — what outcome this serves and what "done" looks like. The user can edit this.)_',
+        'agents keep losing the goal on long tasks; this is the safety net')
+      .replace('- _(none recorded)_', '- use ~/.dsh/anchors, not workspace')
+    const second = renderAnchorFile({ existing: edited, goalText: 'build me a goal anchor', todos, step: 30, now: 1, percentUsed: 60 })
+    assert.ok(second.includes('agents keep losing the goal'), 'user Why preserved')
+    assert.ok(second.includes('- use ~/.dsh/anchors, not workspace'), 'decisions preserved')
+    assert.ok(second.includes('build me a goal anchor'), 'goal unchanged on re-render')
+    assert.ok(second.includes('step 30'), 'updated line regenerated')
+
+    // Goal truncation for very long first messages.
+    const long = renderAnchorFile({ existing: null, goalText: 'x'.repeat(5000), todos: [], step: 1, now: 0 })
+    assert.ok(long.includes('[truncated]'), 'long goal truncated')
+  }
+
+  // parseAnchorSections round-trips through render.
+  {
+    const text = renderAnchorFile({ existing: null, goalText: 'g', todos: null, step: 1, now: 0 })
+    const { sections } = parseAnchorSections(text)
+    assert.ok(sections.some(s => s.name === SEC_GOAL), 'goal section parsed back')
+    assert.ok(sections.some(s => s.name === SEC_DECISIONS), 'decisions section parsed back')
+  }
+
+  // renderAnchorInjection: three modes, all short, all carry the goal.
+  {
+    const file = renderAnchorFile({ existing: null, goalText: 'fix the login bug in findig', todos: [{ content: 'fix login', status: 'in_progress' }], step: 5, now: 0 })
+    const comp = renderAnchorInjection(file, { mode: 'compaction' })
+    assert.ok(comp.includes('fix the login bug in findig'), 'compaction injection carries goal')
+    assert.ok(comp.includes('compacted'), 'compaction mode labeled')
+    const per = renderAnchorInjection(file, { mode: 'periodic' })
+    assert.ok(per.includes('fix the login bug in findig'), 'periodic injection carries goal')
+    const stall = renderAnchorInjection(file, { mode: 'stall', stalledSteps: 9, completed: 2 })
+    assert.ok(stall.includes('No plan progress for 9 steps'), 'stall injection says why')
+    assert.ok(stall.includes('Do not repeat failed actions'), 'stall injection warns')
+    for (const text of [comp, per, stall]) assert.ok(text.length < 800, `injection stays short (${text.length})`)
+    assert.ok(renderAnchorInjection(null, { mode: 'periodic' }).includes('(see anchor file)'), 'missing file degrades gracefully')
+  }
+
+  // createStallTracker: trips after N frozen steps, resets on progress.
+  {
+    const t = createStallTracker({ stallSteps: 3 })
+    t.observe(0, 1)
+    assert.equal(t.observe(0, 2), false, 'not yet tripped')
+    assert.equal(t.observe(0, 3), false, 'not yet tripped')
+    assert.equal(t.observe(0, 4), true, 'trips at stallSteps')
+    assert.equal(t.observe(0, 5), true, 'stays tripped')
+    assert.equal(t.observe(1, 6), false, 'progress resets')
+    assert.equal(t.observe(1, 7), false, 'rearmed')
+    assert.equal(t.observe(1, 9), true, 'trips again after reset')
+  }
+
+  // File round-trip in a temp dir.
+  {
+    const { mkdtempSync } = await import('node:fs')
+    const dir = mkdtempSync(join(tmpdir(), 'anchor-test-'))
+    const path = anchorPath(dir, 'sess-abc_123')
+    assert.ok(path.endsWith('sess-abc_123.md'), 'sanitized filename')
+    assert.equal(readAnchorFile(path), null, 'missing file -> null')
+    assert.equal(writeAnchorFile(path, '# Task anchor\n\n## Goal\n\ngo\n'), true, 'write ok (mkdir -p)')
+    assert.equal(readAnchorFile(path), '# Task anchor\n\n## Goal\n\ngo\n', 'read round-trips')
+    rmSync(dir, { recursive: true, force: true })
+  }
+  console.log('anchor ok')
+}
+
+// loop-guard v2: near-dups, warn->deny escalation, alternation, error-blind
+{
+  const { createLoopGuard, normalizeValue, alternatingTailLen } = await import('./loop-guard.js')
+
+  // normalizeValue: trailing punctuation/whitespace and ./ collapse; interior && preserved.
+  assert.equal(normalizeValue('git status;  '), 'git status', 'trailing ; and spaces collapse')
+  assert.equal(normalizeValue('./src/x.js'), 'src/x.js', 'leading ./ collapses')
+  assert.equal(normalizeValue('a && b'), 'a && b', 'interior && is a real command change, kept')
+  assert.deepEqual(normalizeValue({ b: 1, a: ' x ' }), { a: 'x', b: 1 }, 'objects: key order + string trim')
+
+  // alternatingTailLen: pure period-2 detection.
+  assert.equal(alternatingTailLen(['A', 'B', 'A', 'B']), 4)
+  assert.equal(alternatingTailLen(['A', 'A', 'B', 'A', 'B']), 4)
+  assert.equal(alternatingTailLen(['A', 'B', 'C']), 0)
+  assert.equal(alternatingTailLen(['A', 'B']), 0, 'too short')
+
+  // Exact repeats: allow, warn, deny.
+  {
+    const g = createLoopGuard()
+    const r = [g.observe('bash', { command: 'git status' }), g.observe('bash', { command: 'git status' }), g.observe('bash', { command: 'git status' })]
+    assert.deepEqual(r.map(x => x.action), ['allow', 'warn', 'deny'], 'allow/warn/deny ladder')
+    assert.equal(r[2].detector, 'exact')
+  }
+
+  // Near-dups: trivial drift still escalates (v1 missed this).
+  {
+    const g = createLoopGuard()
+    const r = [g.observe('bash', { command: 'git status' }), g.observe('bash', { command: 'git status;' }), g.observe('bash', { command: 'git  status' })]
+    assert.deepEqual(r.map(x => x.action), ['allow', 'warn', 'deny'], 'normalized drift escalates')
+    assert.equal(r[1].detector, 'near')
+  }
+
+  // Error-blind: a call that keeps failing gets denied, not retried.
+  {
+    const g = createLoopGuard()
+    for (let i = 0; i < 3; i += 1) { g.observe('bash', { command: 'npm test' }); g.reportResult('bash', { command: 'npm test' }, true) }
+    const r = g.observe('bash', { command: 'npm test' })
+    assert.equal(r.action, 'deny', 'stable failure blocked')
+    assert.equal(r.detector, 'error-blind')
+    // A successful call resets its failure streak (strike thresholds raised so
+    // only the error-blind path can fire; errorRepeats stays 3).
+    const g2 = createLoopGuard({ warnOn: 10, denyOn: 10 })
+    g2.observe('bash', { command: 'x' }); g2.reportResult('bash', { command: 'x' }, true)
+    g2.observe('bash', { command: 'x' }); g2.reportResult('bash', { command: 'x' }, true)
+    g2.observe('bash', { command: 'x' }); g2.reportResult('bash', { command: 'x' }, false) // streak reset
+    g2.observe('bash', { command: 'x' }); g2.reportResult('bash', { command: 'x' }, true)
+    g2.observe('bash', { command: 'x' }); g2.reportResult('bash', { command: 'x' }, true)
+    assert.equal(g2.observe('bash', { command: 'x' }).action, 'allow', 'streak reset by success prevents error-blind deny')
+  }
+
+  // Alternation: A-B-A-B read-only run warns (never denies).
+  {
+    const g = createLoopGuard()
+    const r = ['grepX', 'grepY', 'grepX', 'grepY'].map(c => g.observe('grep', { q: c }))
+    assert.deepEqual(r.map(x => x.action), ['allow', 'allow', 'warn', 'warn'], 'alternation warns from the 4-tail')
+    assert.equal(r[3].detector, 'alternation')
+  }
+
+  // Mutating calls reset the guard (state changed).
+  {
+    const g = createLoopGuard()
+    g.observe('bash', { command: 'git status' })
+    g.observe('bash', { command: 'git status' })
+    g.observe('write', { file_path: 'x' })
+    assert.equal(g.observe('bash', { command: 'git status' }).action, 'allow', 'mutation cleared the streak')
+  }
+
+  // Reset on fresh user message (via the exported reset).
+  {
+    const g = createLoopGuard()
+    g.observe('bash', { command: 'git status' })
+    g.observe('bash', { command: 'git status' })
+    g.reset()
+    assert.equal(g.observe('bash', { command: 'git status' }).action, 'allow', 'reset clears')
+  }
+  console.log('loop-guard ok')
+}
