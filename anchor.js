@@ -44,7 +44,12 @@ export const SEC_UPDATED = 'Updated'
 const SECTION_ORDER = [SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_CURRENT, SEC_DECISIONS, SEC_UPDATED]
 
 /** Source kinds that are harness-injected, not the human's actual message. */
-const SYNTHETIC_SOURCES = new Set(['agent-instructions', 'repeat-tool-reminder', 'tool-compact-now'])
+const SYNTHETIC_SOURCES = new Set([
+  'agent-instructions', 'repeat-tool-reminder', 'tool-compact-now',
+  'time-context',       // dsh time-context plugin: "Time sampled while preparing turn..."
+  'session-reference',  // dsh session-reference plugin
+  'tmux-context',       // dsh tmux-context plugin
+])
 
 /**
  * Compaction checkpoints arrive as ordinary user messages whose first text
