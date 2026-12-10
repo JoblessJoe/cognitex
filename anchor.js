@@ -1,0 +1,301 @@
+/**
+ * anchor.js — the durable goal / plan anchor.
+ *
+ * Why this exists: the conversation's own compaction checkpoint
+ * (compaction-basic's COMPACTION_INSTRUCTION) is written by the *weak session
+ * model itself*, and `selectCompactableRange` picks what to summarize purely by
+ * token position with no source.kind filter — so the user's original goal is no
+ * more protected than any chatter and gets paraphrased away. The result is the
+ * "agent starts doing random stuff" failure: the goal and the *why* of the task
+ * erode, mostly *between* compactions.
+ *
+ * The anchor moves the goal OUTSIDE the conversation: a small Markdown file the
+ * degraded model cannot rewrite, captured at session start (while context is
+ * small and the model is sharp), re-injected on a schedule so it never goes
+ * stale, and checked for survival after every compaction. Checkpoint/summaryHints
+ * tuning stays as defense-in-depth; this file is the actual guarantee.
+ *
+ * Division of labour:
+ *   - Goal        — plugin-scaffolded, VERBATIM, never changed after creation.
+ *   - Why / Success criteria / Key decisions — model- and user-edited; the
+ *     plugin preserves whatever is in the file (it re-reads on every update) and
+ *     only ever fills an empty template.
+ *   - Current step / Updated — derived from the todo list; plugin-regenerated.
+ *
+ * Pure helpers only; index.js wires them to the session hooks and the file.
+ */
+
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+/** Max chars of the first user message kept as the verbatim goal. */
+export const GOAL_MAX_CHARS = 2_000
+/** Default anchor directory, resolved by the caller to ~/.dsh/anchors. */
+export const ANCHOR_DIR_DEFAULT = 'anchors'
+
+/** Section headings, in canonical file order. */
+export const SEC_GOAL = 'Goal (verbatim — do not paraphrase)'
+export const SEC_WHY = 'Why this task exists'
+export const SEC_SUCCESS = 'Success criteria'
+export const SEC_CURRENT = 'Current step'
+export const SEC_DECISIONS = 'Key decisions'
+export const SEC_UPDATED = 'Updated'
+
+const SECTION_ORDER = [SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_CURRENT, SEC_DECISIONS, SEC_UPDATED]
+
+/** Source kinds that are harness-injected, not the human's actual message. */
+const SYNTHETIC_SOURCES = new Set(['agent-instructions', 'repeat-tool-reminder', 'tool-compact-now'])
+
+/**
+ * The anchor file path for a session id.
+ * @param {string} dir anchor directory (e.g. ~/.dsh/anchors)
+ * @param {string} sessionId
+ */
+export function anchorPath(dir, sessionId) {
+  // Session ids are filesystem-safe in dsh, but be defensive anyway.
+  const safe = String(sessionId).replace(/[^a-zA-Z0-9._-]/g, '_')
+  return join(dir, `${safe}.md`)
+}
+
+/**
+ * The first human user message's text on the session surface — the goal.
+ * Skips harness-injected baselines (agent-instructions, nudges); falls back to
+ * the first user/message if everything looks synthetic.
+ * @param {{ surface: { nodes: Iterable<number> }, eventAt: (s:number)=>any, deriveEventMessage: (e:any)=>any }} session
+ * @returns {string | null}
+ */
+export function firstUserText(session) {
+  let fallback = null
+  for (const seq of session.surface.nodes) {
+    const event = session.eventAt(seq)
+    if (event?.type !== 'user/message') continue
+    const message = session.deriveEventMessage(event)
+    if (!message || !Array.isArray(message.content)) continue
+    const text = message.content
+      .filter(b => b?.type === 'text' && typeof b.text === 'string')
+      .map(b => b.text).join('\n').trim()
+    if (!text) continue
+    if (fallback === null) fallback = text
+    const kind = message.source?.kind
+    const synthetic = (kind !== undefined && SYNTHETIC_SOURCES.has(kind)) || message.source?.baseline === true
+    if (!synthetic) return text
+  }
+  return fallback
+}
+
+/**
+ * The latest todo list (last-write-wins) from `todo/write` events on the surface.
+ * Mirrors the `todos` session projection but works on the raw event stream so the
+ * helper stays testable with a minimal fake session.
+ * @param {any} session
+ * @returns {{ content: string, status: string }[] | null}
+ */
+export function currentTodos(session) {
+  let todos = null
+  for (const seq of session.surface.nodes) {
+    const event = session.eventAt(seq)
+    if (event?.type !== 'todo/write') continue
+    if (Array.isArray(event.data?.todos)) todos = event.data.todos
+  }
+  return todos
+}
+
+/** Number of completed todos (0 on bad input); same rule as safe-point.js. */
+export function completedCountOf(todos) {
+  return Array.isArray(todos) ? todos.filter(t => t?.status === 'completed').length : 0
+}
+
+/** The active (in_progress) todos, or the first pending one, else null. */
+export function currentStep(todos) {
+  if (!Array.isArray(todos)) return null
+  return todos.find(t => t?.status === 'in_progress') ?? todos.find(t => t?.status === 'pending') ?? null
+}
+
+/**
+ * Split an anchor file into ordered `{ name, body }` sections. Text before the
+ * first `## ` heading is the preamble (kept, re-emitted first).
+ * @param {string} text
+ */
+export function parseAnchorSections(text) {
+  const lines = String(text ?? '').split('\n')
+  const preamble = []
+  /** @type {{name:string, body:string[]}[]} */
+  const sections = []
+  let cur = null
+  for (const line of lines) {
+    const m = /^##\s+(.*)$/.exec(line)
+    if (m) {
+      cur = { name: m[1].trim(), body: [] }
+      sections.push(cur)
+    } else if (cur) {
+      cur.body.push(line)
+    } else {
+      preamble.push(line)
+    }
+  }
+  return { preamble: preamble.join('\n').trim(), sections }
+}
+
+/** Look up a section's trimmed body by name (or '' if absent). */
+export function sectionBody(sections, name) {
+  const s = sections.find(x => x.name === name)
+  return s ? s.body.join('\n').trim() : ''
+}
+
+const WHY_TEMPLATE =
+  '_(model: fill in one or two sentences at the first safe point — what outcome '
+  + 'this serves and what "done" looks like. The user can edit this.)_'
+
+/**
+ * Build the full anchor Markdown. Preserves any existing Why / Success /
+ * decisions the model or user already wrote; (re)generates Goal (verbatim,
+ * first write only), Current step, and Updated.
+ *
+ * @param {object} p
+ * @param {string | null} p.existing - current file text, or null on first write.
+ * @param {string | null} p.goalText - the verbatim first user message.
+ * @param {{content:string,status:string}[] | null} p.todos
+ * @param {number} p.step - current step number.
+ * @param {number} p.now - epoch ms.
+ * @param {number} [p.percentUsed] - context usage percent, for the Updated line.
+ */
+export function renderAnchorFile({ existing, goalText, todos, step, now, percentUsed }) {
+  const { preamble, sections } = parseAnchorSections(existing)
+  const get = name => sectionBody(sections, name)
+
+  // Goal: verbatim, only ever written once (first write wins; never paraphrased later).
+  let goal = get(SEC_GOAL)
+  if (!goal && goalText) goal = truncate(goalText, GOAL_MAX_CHARS)
+
+  // Why / decisions: preserve whatever is there; fill the template only if empty.
+  let why = get(SEC_WHY)
+  if (!why || why === WHY_TEMPLATE) why = WHY_TEMPLATE
+  const decisions = get(SEC_DECISIONS)
+
+  // Success criteria: regenerate from todos unless the user wrote their own.
+  let success = get(SEC_SUCCESS)
+  const derived = deriveSuccess(todos)
+  if (!success || success.startsWith('- _(derived')) success = derived
+
+  // Current step: always derived from the live todo list.
+  const active = currentStep(todos)
+  const current = active
+    ? `- **${active.content}**${active.status === 'in_progress' ? ' *(in progress)*' : ''}`
+    : '_(no active todo — finish or update the plan)_'
+
+  const updated = `step ${step} · ${new Date(now).toISOString()}${percentUsed !== undefined ? ` · context ${Math.round(percentUsed)}%` : ''}`
+
+  const out = []
+  if (preamble) out.push(preamble, '')
+  out.push(`# Task anchor`, '')
+  pushSection(out, SEC_GOAL, goal || '_(unavailable)_')
+  pushSection(out, SEC_WHY, why)
+  pushSection(out, SEC_SUCCESS, success)
+  pushSection(out, SEC_CURRENT, current)
+  pushSection(out, SEC_DECISIONS, decisions || '- _(none recorded)_')
+  pushSection(out, SEC_UPDATED, updated)
+  return out.join('\n') + '\n'
+}
+
+function pushSection(out, name, body) {
+  out.push(`## ${name}`, body.trim(), '')
+}
+
+function deriveSuccess(todos) {
+  if (!Array.isArray(todos) || todos.length === 0) return '- _(derived from the todo list once one exists)_'
+  return todos
+    .filter(t => t?.status !== 'completed')
+    .map(t => `- ${t.content}${t.status === 'in_progress' ? ' *(now)*' : ''}`)
+    .join('\n') || '- _(all todos completed)_'
+}
+
+function truncate(text, max) {
+  const t = String(text).trim()
+  return t.length <= max ? t : `${t.slice(0, max)} … [truncated]`
+}
+
+/**
+ * The compact text injected into context. Kept short (~100-150 tokens) and
+ * placed at the END of the message batch (U-curve: edges get attention).
+ *
+ * @param {string | null} fileText - current anchor file text.
+ * @param {object} o
+ * @param {'compaction' | 'periodic' | 'stall'} o.mode
+ * @param {number} [o.stalledSteps] - for mode 'stall': steps since progress.
+ * @param {number} [o.completed] - for mode 'stall': frozen completed count.
+ */
+export function renderAnchorInjection(fileText, { mode, stalledSteps, completed }) {
+  const { sections } = parseAnchorSections(fileText ?? '')
+  const goal = oneLine(sectionBody(sections, SEC_GOAL), 300)
+  const current = oneLine(sectionBody(sections, SEC_CURRENT), 200)
+  if (mode === 'stall') {
+    return `[task anchor] No plan progress for ${stalledSteps ?? '?'} steps (completed count frozen at ${completed ?? '?'}). `
+      + `Goal: ${goal || '(see anchor file)'}. ${current || ''} `
+      + `Re-read the anchor. Either the plan is wrong (update it), the approach is not working (change it), or you should ask the user. Do not repeat failed actions.`
+  }
+  const lead = mode === 'compaction'
+    ? '[task anchor — context was just compacted; this is the durable goal]'
+    : '[task anchor]'
+  return `${lead} Goal: ${goal || '(see anchor file)'}. ${current} `
+    + `Continue with the next pending step; do not redo completed steps, and do not drift from the goal.`
+}
+
+function oneLine(text, max) {
+  const t = String(text ?? '').replace(/\s+/g, ' ').replace(/^-\s*/, '').trim()
+  if (!t || t.startsWith('_(none') || t.startsWith('_(no ') || t.startsWith('_(unavailable')) return ''
+  return t.length <= max ? t : `${t.slice(0, max)}…`
+}
+
+/**
+ * Write the anchor file (mkdir -p the directory). Never throws: a failed write
+ * must not break the turn — the caller logs and continues with the in-memory path.
+ * @returns {boolean} whether the write succeeded.
+ */
+export function writeAnchorFile(path, text) {
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, text, 'utf8')
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Read the anchor file, or null when absent/unreadable. */
+export function readAnchorFile(path) {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Per-agent stall tracker. Progress = the completed-todo count going UP.
+ * A count that stops moving for `stallSteps` steps trips the stall flag (once,
+ * until progress resumes). Mirrors safe-point.js's finishedStep rule.
+ */
+export function createStallTracker({ stallSteps = 8 } = {}) {
+  let lastCompleted = 0
+  let lastProgressStep = null
+  let lastStep = 0
+  let tripped = false
+  return {
+    /** @param {number} completed @param {number} step */
+    observe(completed, step) {
+      lastStep = step
+      if (lastProgressStep === null) lastProgressStep = step // baseline: first observation
+      if (completed > lastCompleted) {
+        lastCompleted = completed
+        lastProgressStep = step
+        tripped = false
+        return false
+      }
+      if (!tripped && step - lastProgressStep >= stallSteps) tripped = true
+      return tripped
+    },
+    get tripped() { return tripped },
+    /** Steps since the last completed-count increase (0 when not tripped). */
+    get stalledSteps() { return tripped ? lastStep - lastProgressStep : 0 },
+  }
+}

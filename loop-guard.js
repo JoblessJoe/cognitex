@@ -1,0 +1,252 @@
+/**
+ * loop-guard.js — v2 loop detection for small local models.
+ *
+ * Why v2 over dsh-loop-breaker v1: v1 only catches the (maxRepeats+1)-th
+ * EXACT-identical call. A small model loops by (a) repeating near-identical
+ * calls with trivial string drift (`git status` vs `git status;` vs
+ * `cd x && git status`), (b) oscillating A-B-A-B so no single call ever looks
+ * like 3-in-a-row, and (c) retrying a call that keeps failing. v1 misses all
+ * three. It also DENIES on the first over-threshold hit, which confuses a weak
+ * model (it does not know why it was blocked and tries harder). v2 adds a
+ * warn rung below the deny rung so the model gets a chance to self-correct.
+ *
+ * Detectors (all pure, all exported for tests):
+ *   - exact:      same tool + byte-identical canonical args N× in window.
+ *   - near:       same tool + NORMALIZED args N× in window (whitespace /
+ *                 trailing `;&&|` / leading `./` collapsed) — catches drift.
+ *   - alternation: the tail of the call sequence is a period-2 A-B-A-B run of
+ *                 length >= `alternationMin` (default 4). WARN-ONLY. Because a
+ *                 mutating call resets the tracker, `recent` only ever holds
+ *                 read-only calls, so this never fires on a legitimate
+ *                 read/edit rhythm — only on e.g. grep-X/grep-Y oscillation.
+ *                 Runs longer than `alternationMin` are caught by the stronger
+ *                 near/exact detectors first, so this mainly marks the 4-tail.
+ *   - error-blind: the same normalized call has FAILED `errorRepeats`× in a
+ *                 row — the model is retrying a dead end. Denies.
+ *
+ * Escalation per key: warn at `warnOn` strikes (call runs, a steer note is
+ * appended to the result), deny at `denyOn` strikes. Once denied, the key is
+ * sticky-denied until a reset (user message or a successful mutation), so a
+ * model cannot oscillate allow/deny by sliding the window.
+ *
+ * The pure core (`createLoopGuard`) has no cordis dependency; `apply()` wires
+ * it to tools/pre-execute (deny), tools/post-execute (warn + failure tally),
+ * and agent/pre-step (reset on a fresh user message).
+ */
+
+/** Tools whose success means the world changed: they clear the loop state. */
+const MUTATING = /^(write|edit|multi_edit|apply_patch|notebook_edit)$/
+
+const DEFAULTS = {
+  window: 15,          // how many recent calls to remember
+  warnOn: 2,           // strikes before we warn (allow + steer)
+  denyOn: 3,           // strikes before we deny
+  errorRepeats: 3,     // consecutive failures of one call before we deny it
+  alternationMin: 4,   // period-2 tail length that triggers the alternation warn
+}
+
+/** Collapse the trivial string drift that defeats exact matching. */
+export function normalizeValue(value) {
+  if (typeof value === 'string') {
+    return value
+      .replace(/\s+/g, ' ')      // collapse runs of whitespace/newlines
+      .replace(/^\.\//, '')       // leading ./ is the same path
+      .replace(/[;\s]*(&&|\|\||;|\|)?\s*$/, '') // trailing ; && || | and spaces
+      .trim()
+  }
+  if (Array.isArray(value)) return value.map(normalizeValue)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(k => [k, normalizeValue(value[k])]))
+  }
+  return value
+}
+
+const canon = v => JSON.stringify(v)
+const rawKey = (name, args) => `${name}\u0000${canon(sortKeys(args))}`
+const nearKey = (name, args) => `${name}\u0000${canon(normalizeValue(args))}`
+
+function sortKeys(v) {
+  if (Array.isArray(v)) return v.map(sortKeys)
+  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeys(v[k])]))
+  return v
+}
+
+/**
+ * Length of the period-2 alternating suffix of `seq` (A-B-A-B...), or 0 when
+ * the tail does not alternate. `seq` is ordered oldest-first.
+ */
+export function alternatingTailLen(seq) {
+  const n = seq.length
+  if (n < 3) return 0
+  for (let len = n; len >= 3; len -= 1) {
+    const tail = seq.slice(n - len)
+    if (tail[len - 1] === tail[len - 2]) continue // last two equal: not alternating
+    let ok = true
+    for (let j = 0; j + 2 < len; j += 1) if (tail[j] !== tail[j + 2]) { ok = false; break }
+    if (ok) return len
+  }
+  return 0
+}
+
+/**
+ * The pure loop guard. One instance per agent.
+ * @param {Partial<typeof DEFAULTS>} [opts]
+ */
+export function createLoopGuard(opts = {}) {
+  const cfg = { ...DEFAULTS, ...opts }
+  /** @type {{ raw: string, near: string }[]} oldest-first; every observed call, denied included */
+  let recent = []
+  /** normalized key -> consecutive failure count */
+  const failures = new Map()
+  /** normalized keys whose failures made them dead ends; sticky until reset */
+  const dead = new Map()
+
+  return {
+    /**
+     * Inspect a call BEFORE it runs. Returns `{ action, reason, detector }`
+     * where action is 'allow' | 'warn' | 'deny'. Every observed call is
+     * recorded (denied ones included) so strikes stay monotonic while the
+     * loop is hot and cool off naturally when the window slides past it.
+     */
+    observe(name, args) {
+      if (MUTATING.test(name)) { this.reset(); return { action: 'allow', detector: null } }
+      const raw = rawKey(name, args)
+      const near = nearKey(name, args)
+
+      // Dead-end calls (failed errorRepeats× in a row) stay blocked until a
+      // reset — a rejected call produces no result, so only a different call
+      // or a fresh user message can free the model.
+      if (dead.has(near)) {
+        return { action: 'deny', reason: deadReason(name, dead.get(near)), detector: 'error-blind' }
+      }
+      const failCount = failures.get(near) ?? 0
+      if (failCount >= cfg.errorRepeats) {
+        dead.set(near, failCount)
+        return { action: 'deny', reason: deadReason(name, failCount), detector: 'error-blind' }
+      }
+
+      recent.push({ raw, near })
+      if (recent.length > cfg.window) recent.shift()
+
+      const exactCount = recent.filter(r => r.raw === raw).length
+      const nearCount = recent.filter(r => r.near === near).length
+      const strikes = Math.max(exactCount, nearCount)
+      const detector = exactCount >= nearCount ? 'exact' : 'near'
+      const altLen = alternatingTailLen(recent.map(r => r.near))
+
+      if (strikes >= cfg.denyOn) {
+        return { action: 'deny', reason: denyReason(name, detector, altLen), detector }
+      }
+      // Alternation is its own warn rung (shape-based, not strike-based) and
+      // never denies — see header. Checked before the generic strike warn so a
+      // clear A-B run gets the more specific "you are going in circles" note.
+      if (altLen >= cfg.alternationMin) {
+        return { action: 'warn', reason: alternationReason(name, altLen), detector: 'alternation' }
+      }
+      if (strikes >= cfg.warnOn) {
+        return { action: 'warn', reason: warnReason(name, detector, strikes), detector }
+      }
+      return { action: 'allow', detector: null }
+    },
+
+    /**
+     * Record how a call ended (for the error-blind detector). Call after the
+     * tool result is known.
+     */
+    reportResult(name, args, isError) {
+      const near = nearKey(name, args)
+      failures.set(near, isError ? (failures.get(near) ?? 0) + 1 : 0)
+    },
+
+    /** Clear everything: a fresh user message or a successful mutation. */
+    reset() {
+      recent = []
+      failures.clear()
+      dead.clear()
+    },
+  }
+}
+
+function denyReason(name, detector, altLen = 0) {
+  const what = detector === 'near' ? 'near-identical' : detector === 'exact' ? 'identical' : 'repeated'
+  const alt = altLen >= 6 ? ` Your last ${altLen} calls have also been cycling between two actions.` : ''
+  return `loop-guard: this ${what} ${name} call has already run several times this turn — its output is `
+    + 'already in your context above. NOT executed. Use that output, or take a DIFFERENT action. If you '
+    + 'truly need fresh output (e.g. polling a log), change the command materially (different flags, a '
+    + `different file, a \`date;\` prefix).${alt}`
+}
+
+function deadReason(name, failCount) {
+  return `loop-guard: this ${name} call has failed ${failCount} times in a row — its failure is `
+    + 'stable, not a fluke. Retrying it wastes your turn. NOT executed. Change the approach, read '
+    + 'the error carefully, or ask the user.'
+}
+
+function warnReason(name, detector, strikes) {
+  return `loop-guard note: you have made ${strikes} ${detector === 'near' ? 'near-identical' : 'identical'} `
+    + `${name} calls now. The output is already in your context — if you are waiting on new information, `
+    + 'stop repeating this and move to the next step, or change the call. One more identical call will be blocked.'
+}
+
+function alternationReason(name, len) {
+  return `loop-guard note: your last ${len} calls have been alternating between the same two actions. If `
+    + 'that is deliberate (e.g. read then edit in a tight loop), ignore this. If you are stuck going in '
+    + 'circles, re-read your goal and the anchor, and take a different action.'
+}
+
+/**
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {Partial<typeof DEFAULTS> & { enabled?: boolean }} [config]
+ */
+export function apply(ctx, config = {}) {
+  if (config.enabled === false) return
+  const opts = { ...DEFAULTS, ...config }
+  /** @type {WeakMap<object, ReturnType<typeof createLoopGuard>>} */
+  const guards = new WeakMap()
+  /** agent -> pending warn reason to append to the next tool result */
+  const pendingWarn = new WeakMap()
+  const guardFor = agent => {
+    let g = guards.get(agent)
+    if (!g) guards.set(agent, g = createLoopGuard(opts))
+    return g
+  }
+
+  // Deny rung: block a call before it runs when it is over the deny threshold
+  // or a known-dead failure. Warn-level hits are recorded and let through.
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (exec.agent) {
+      try {
+        const { action, reason } = guardFor(exec.agent).observe(exec.name, exec.arguments)
+        if (action === 'deny') return { kind: 'deny', reason }
+        if (action === 'warn') pendingWarn.set(exec.agent, reason)
+      } catch { /* never break the turn */ }
+    }
+    return next()
+  })
+
+  // Warn rung + failure tally: after the result is known, append the steer note
+  // (same content-append pattern as the nudge) and record success/failure.
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    if (!exec.agent) return decision
+    try {
+      const guard = guardFor(exec.agent)
+      guard.reportResult(exec.name, exec.arguments, result?.isError === true)
+      const warn = pendingWarn.get(exec.agent)
+      if (warn !== undefined) {
+        pendingWarn.delete(exec.agent)
+        const content = decision?.content ?? result?.content
+        if (Array.isArray(content) && decision?.kind !== 'deny') {
+          return { ...decision, content: [...content, { type: 'text', text: warn }] }
+        }
+      }
+    } catch { /* never break the turn */ }
+    return decision
+  })
+
+  // A fresh user message is new intent: clear the loop state.
+  ctx.on('agent/pre-step', ({ agent, messages }, next) => {
+    if (agent && messages.some(m => m.source?.kind === 'user')) guardFor(agent).reset()
+    return next()
+  })
+}

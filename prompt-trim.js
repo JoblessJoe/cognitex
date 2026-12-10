@@ -55,14 +55,24 @@ export function describeAssembly(assembly) {
 export const SUMMARY_HINTS_SECTION_NAME = 'smart-compaction: compaction guidance'
 
 /**
- * Default guidance text (~90 tokens). Keeps derived, non-re-observable state;
- * drops re-derivable payload — the flip a local model needs (Claude Code
- * rehydration practice, ETH arXiv:2602.11988).
+ * Default guidance text. Keeps derived, non-re-observable state; drops
+ * re-derivable payload — the flip a local model needs (Claude Code rehydration
+ * practice, ETH arXiv:2602.11988).
+ *
+ * The goal clause is deliberately the FIRST and strongest instruction: the
+ * summarizer is the weak session model itself, and paraphrasing away the
+ * original goal / the reason the task exists is exactly what makes a long
+ * agent drift. "Quote, do not paraphrase" and "with the rationale" are the
+ * two protections that survive a small-model summarizer best. This is
+ * defense-in-depth only — the durable guarantee is the anchor file (anchor.js),
+ * which lives outside the conversation the summarizer rewrites.
  */
 export const DEFAULT_SUMMARY_HINTS =
-  'If you are asked to summarize this conversation: preserve (1) the current task state and todo status, '
-  + '(2) exact file paths and line references being worked on, (3) explicit user decisions and corrections, '
-  + '(4) open questions and unresolved errors, (5) recall ids of masked outputs still needed. '
+  'If you are asked to summarize this conversation: preserve (1) the user\'s ORIGINAL goal VERBATIM from their first message — quote it, do not paraphrase — together with the reason the task exists, '
+  + '(2) the current task state, todo status, and the single next action, '
+  + '(3) exact file paths and line references being worked on, '
+  + '(4) explicit user decisions and corrections, WITH the rationale for any direction-changing choice, '
+  + '(5) open questions and unresolved errors, (6) recall ids of masked outputs still needed. '
   + 'Drop re-derivable payloads (raw tool output, code listings that are in files).'
 
 /**
