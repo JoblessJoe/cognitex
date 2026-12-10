@@ -855,7 +855,7 @@ async function main() {
 
     maskResults(session, found, { previewChars: 300, estimate: m => JSON.stringify(m).length, freeze: m => m })
     const hidden = session.eventAt(session.surface.nodes[2]).data.message.content[0].text
-    assert.ok(hidden.startsWith('[smart-compaction: old read of a.js lines 1-50 hidden'))
+    assert.ok(hidden.startsWith('[cognitex: old read of a.js lines 1-50 hidden'))
     assert.ok(isMasked([{ type: 'text', text: hidden }]))
     assert.deepEqual(supersededReads(session, { minChars: 100, isMasked }), [], 'not hidden twice')
     assert.equal(recallToolOutput(session, session.surface.nodes[2]).text, lines(1, 50))
@@ -1199,4 +1199,30 @@ main().catch((error) => {
     assert.equal(g.observe('bash', { command: 'git status' }).action, 'allow', 'reset clears')
   }
   console.log('loop-guard ok')
+}
+
+// anchor fixes: checkpoint preamble is never the goal; re-render never stacks headings
+{
+  const { firstUserText, renderAnchorFile, parseAnchorSections, SEC_GOAL } = await import('./anchor.js')
+  const um = (text, source) => ({
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text }], ...(source ? { source } : {}) } },
+  })
+  const mk = msgs => ({ surface: { nodes: msgs.map((_, i) => i) }, eventAt: s => msgs[s], deriveEventMessage: e => e.data.message })
+  const ckpt = 'This is an automatically generated checkpoint condensing an earlier span.'
+  assert.equal(firstUserText(mk([um(ckpt), um('the real goal')])), 'the real goal', 'checkpoint skipped, real goal wins')
+  assert.equal(firstUserText(mk([um(ckpt)])), null, 'checkpoint-only session -> null, never the goal')
+
+  // Re-rendering must not stack "# Task anchor" headings.
+  const todos = [{ content: 'a', status: 'in_progress' }]
+  const r1 = renderAnchorFile({ existing: null, goalText: 'g', todos, step: 1, now: 0 })
+  const r2 = renderAnchorFile({ existing: r1, goalText: null, todos, step: 2, now: 1 })
+  const r3 = renderAnchorFile({ existing: r2, goalText: null, todos, step: 3, now: 2 })
+  for (const [i, r] of [r1, r2, r3].entries()) {
+    const headings = (r.match(/^# Task anchor$/gm) ?? []).length
+    assert.equal(headings, 1, `render ${i + 1}: exactly one heading`)
+  }
+  assert.ok(r3.includes('g'), 'goal survives re-renders')
+  assert.ok(parseAnchorSections(r3).sections.some(s => s.name === SEC_GOAL), 'sections still parse')
+  console.log('anchor fixes ok')
 }

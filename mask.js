@@ -22,7 +22,7 @@ import { originalToolResult, parseSeq } from './recall.js'
 import { toolCallsById, toolNameForCalls } from './reads.js'
 
 /** Opening of the stale-output marker. */
-export const MASK_TAG = '[smart-compaction: older tool output hidden'
+export const MASK_TAG = '[cognitex: older tool output hidden'
 /** Present in every marker this plugin writes; how a hidden result is recognised. */
 export const RECALL_HINT = 'Call recall_output with id "'
 
@@ -81,7 +81,7 @@ export function textChars(blocks) {
 /** Whether a tool result's content already carries one of our markers. */
 export function isMasked(blocks) {
   return (blocks ?? []).some(b => b?.type === 'text' && typeof b.text === 'string'
-    && /\[smart-compaction: [^\]]*Call recall_output with id "\d+"/.test(b.text))
+    && /\[(?:smart-compaction|cognitex): [^\]]*Call recall_output with id "\d+"/.test(b.text))
 }
 
 /**
@@ -126,7 +126,7 @@ export function outdatedReadMarker({ path, range, reason }, seq) {
   const why = reason === 'rewritten'
     ? 'the file was rewritten later, so this copy is outdated'
     : 'a newer read of the same lines comes later'
-  return `[smart-compaction: old read of ${path}${lines} hidden: ${why}. `
+  return `[cognitex: old read of ${path}${lines} hidden: ${why}. `
     + `${RECALL_HINT}${seq}" only if you need this exact old copy.]`
 }
 

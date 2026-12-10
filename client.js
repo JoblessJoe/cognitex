@@ -1,8 +1,8 @@
 /**
- * smart-compaction — web client half: a composer context meter that shows each
+ * cognitex — web client half: a composer context meter that shows each
  * chat's REAL window. On a shared KV pool (llama.cpp --kv-unified) dsh's own
  * meter shows the whole pool to every chat; this one asks the host route
- * `/smart-compaction/window` for this chat's share (pool minus the other
+ * `/cognitex/window` for this chat's share (pool minus the other
  * running chats) and hides the built-in meter. Elsewhere it shows the same
  * numbers as the built-in one.
  *
@@ -10,7 +10,7 @@
  * dsh-handoff-button): `window.__ModuleLoader__.load({ id, factory })`.
  */
 window.__ModuleLoader__.load({
-  id: 'smart-compaction',
+  id: 'cognitex',
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
@@ -141,7 +141,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!sessionId) return undefined;
         let alive = true;
-        const poll = () => fetch('/smart-compaction/window?session=' + encodeURIComponent(sessionId))
+        const poll = () => fetch('/cognitex/window?session=' + encodeURIComponent(sessionId))
           .then(r => r.json()).then(d => { if (alive) setShare(d && d.pool ? d : null); })
           .catch(() => {});
         poll();
@@ -210,9 +210,9 @@ window.__ModuleLoader__.load({
         open ? (createPortal ? createPortal(panel, document.body) : panel) : null);
     }
 
-    // ---- Settings card (Plugins -> smart-compaction) ----------------------
+    // ---- Settings card (Plugins -> cognitex) ----------------------
     // Fields save through dsh's own config form; a missing key = default.
-    const NS = 'smart-compaction'; // package name: keys the Plugins page slot
+    const NS = 'cognitex'; // package name: keys the Plugins page slot
     const ENTRY = 'tool-compact-now'; // Host entry id (cordis.patch.yml): keys the config form
     const D = { safe: 0.8, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
     const SCSS = `
@@ -328,11 +328,11 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       const style = document.createElement('style');
-      style.setAttribute('data-plugin', 'smart-compaction');
+      style.setAttribute('data-plugin', 'cognitex');
       style.textContent = CSS;
       document.head.append(style);
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register(
-        { name: 'conversation.composer.dock', id: 'smart-compaction-meter', order: 1000, label: 'Context' },
+        { name: 'conversation.composer.dock', id: 'cognitex-meter', order: 1000, label: 'Context' },
         (props) => h(Meter, props),
       ));
       // Settings card; skipped quietly where the host has no config forms.
@@ -344,7 +344,7 @@ window.__ModuleLoader__.load({
             const off = ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: NS }, View));
             return () => off();
           });
-        }, 'smart-compaction: settings card');
+        }, 'cognitex: settings card');
       }
     }
 
