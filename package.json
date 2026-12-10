@@ -1,9 +1,9 @@
 {
-  "name": "smart-compaction",
-  "version": "0.5.19",
-  "description": "Keeps your AI chat from filling up. The model compacts its own memory when a job is done, not at a random moment mid-task.",
+  "name": "cognitex",
+  "version": "0.6.1",
+  "description": "Context engineering for local LLMs: a durable goal anchor, loop guard, safe-point compaction, and output masking so small models stay on track over long agentic tasks.",
   "icon": "./icon.svg",
-  "homepage": "https://joblessjoe.com/smart-compaction",
+  "homepage": "https://joblessjoe.com/cognitex",
   "type": "module",
   "main": "./index.js",
   "engines": {
@@ -13,12 +13,17 @@
   "author": "Johannes Tebbert <info@joblessjoe.com> (https://joblessjoe.com)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/JoblessJoe/smart-compaction.git"
+    "url": "git+https://github.com/JoblessJoe/cognitex.git"
   },
   "keywords": [
     "dsh",
     "deepseek-harness",
     "compaction",
+    "context-engineering",
+    "llm",
+    "agents",
+    "goal-anchor",
+    "loop-detection",
     "context-management",
     "上下文压缩",
     "dsh插件"

@@ -25,7 +25,8 @@ import { createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
 import { compactRange } from './compact.js'
 import {
   anchorPath, completedCountOf, createStallTracker, currentTodos, firstUserText,
-  renderAnchorFile, renderAnchorInjection, readAnchorFile, writeAnchorFile,
+  parseAnchorSections, renderAnchorFile, renderAnchorInjection, readAnchorFile,
+  sectionBody, writeAnchorFile, SEC_GOAL,
 } from './anchor.js'
 import { apply as applyLoopGuard } from './loop-guard.js'
 import { summarizeContextUsage } from './context-status.js'
@@ -221,7 +222,7 @@ export function apply(ctx, config = {}) {
     if (key === mounted) return // some other plugin's live field changed
     mounted = key
     live?.dispose()
-    live = ctx.plugin({ name: 'smart-compaction-live', inject: ['tools'], apply: child => body(child, values) })
+    live = ctx.plugin({ name: 'cognitex-live', inject: ['tools'], apply: child => body(child, values) })
   }
   mount()
   ctx.on('loader/volatile-update', mount)
@@ -243,7 +244,7 @@ function body(ctx, config) {
           if (!share) return
           const running = share.chats.filter(c => c.busy && c.provider === share.target.provider && c.model === share.target.model)
           const { tight, freeTokens } = poolPressure(share.pool, running, share.reserve)
-          if (tight) warn(`smart-compaction: subagent dispatched into a tight shared KV pool (${freeTokens} of ${share.pool} tokens free, ${running.length} running); the bigger chats will compact to make room`)
+          if (tight) warn(`cognitex: subagent dispatched into a tight shared KV pool (${freeTokens} of ${share.pool} tokens free, ${running.length} running); the bigger chats will compact to make room`)
         }).catch(() => {})
       }
     }
@@ -304,7 +305,7 @@ function body(ctx, config) {
   // against its real window. Only on profiles with a web server.
   ctx.inject(['webServer'], web => web.effect(() => web.webServer.register({
     kind: 'exact',
-    path: '/smart-compaction/window',
+    path: '/cognitex/window',
     handler: async (req, res) => {
       // Same login check as dsh's own routes; no connection service = refuse.
       const rejection = ctx.get('connection')?.requestRejection?.(req) ?? (ctx.get('connection') ? undefined : 403)
@@ -463,7 +464,7 @@ function body(ctx, config) {
         // The per-call cap is enforced at runtime by splitCurateIds (the value
         // schema DSL does not support minItems/maxItems, so the limit lives in
         // the description, not the schema).
-        description: `Recall ids to drop now — the numbers from the "[smart-compaction: … Call recall_output with id \\"N\\" …]" markers already visible in context (at most ${CURATE_MAX_IDS} per call; extras are reported back, not dropped silently).`,
+        description: `Recall ids to drop now — the numbers from the "[cognitex: … Call recall_output with id \\"N\\" …]" markers already visible in context (at most ${CURATE_MAX_IDS} per call; extras are reported back, not dropped silently).`,
       },
     },
     output: {
@@ -497,16 +498,16 @@ function body(ctx, config) {
 
   const safeRatio = config.safePointRatio ?? DEFAULT_SAFE_POINT_RATIO
   if (safeRatio !== false && (typeof safeRatio !== 'number' || !(safeRatio > 0 && safeRatio < 1))) {
-    throw new Error(`smart-compaction: safePointRatio must be a number between 0 and 1, or false (got ${safeRatio})`)
+    throw new Error(`cognitex: safePointRatio must be a number between 0 and 1, or false (got ${safeRatio})`)
   }
   // Hard backstop: past this share, compact at ANY step (no safe point needed), so a chat never fills up.
   const hardRatio = config.hardRatio ?? HARD_BACKSTOP_RATIO
   if (hardRatio !== false && (typeof hardRatio !== 'number' || !(hardRatio > 0 && hardRatio < 1))) {
-    throw new Error(`smart-compaction: hardRatio must be a number between 0 and 1, or false (got ${hardRatio})`)
+    throw new Error(`cognitex: hardRatio must be a number between 0 and 1, or false (got ${hardRatio})`)
   }
   const summaryMaxTokens = config.summaryMaxTokens ?? DEFAULT_SUMMARY_MAX_TOKENS
   if (summaryMaxTokens !== false && !(Number.isInteger(summaryMaxTokens) && summaryMaxTokens > 0)) {
-    throw new Error(`smart-compaction: summaryMaxTokens must be a positive integer, or false (got ${summaryMaxTokens})`)
+    throw new Error(`cognitex: summaryMaxTokens must be a positive integer, or false (got ${summaryMaxTokens})`)
   }
   const mask = config.mask === false ? false : { ...MASK_DEFAULTS, ...(config.mask ?? {}) }
   const adaptive = parseAdaptiveConfig(config.adaptive)
@@ -516,25 +517,25 @@ function body(ctx, config) {
   const recallLog = new Map()
   const maxOutputTokens = config.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS
   if (maxOutputTokens !== false && !(Number.isInteger(maxOutputTokens) && maxOutputTokens > 0)) {
-    throw new Error(`smart-compaction: maxOutputTokens must be a positive integer, or false (got ${maxOutputTokens})`)
+    throw new Error(`cognitex: maxOutputTokens must be a positive integer, or false (got ${maxOutputTokens})`)
   }
   // v0.5.0: the delivery-time cap now applies to bash/job_output only (`read`
   // results are left to dsh's own 51,200 cap); hence the renamed key.
   const bashMaxChars = config.bashMaxChars ?? DEFAULT_BASH_MAX_CHARS
   if (bashMaxChars !== false && !(Number.isInteger(bashMaxChars) && bashMaxChars >= 1000)) {
-    throw new Error(`smart-compaction: bashMaxChars must be an integer >= 1000, or false (got ${bashMaxChars})`)
+    throw new Error(`cognitex: bashMaxChars must be an integer >= 1000, or false (got ${bashMaxChars})`)
   }
   // T8: bash cap mode. "head-tail" (default) keeps head + tail; "errors" keeps
   // error lines + the last N (falling back to head-tail when that is smaller).
   const bashCap = config.bashCap ?? 'head-tail'
   if (bashCap !== 'head-tail' && bashCap !== 'errors') {
-    throw new Error(`smart-compaction: bashCap must be "head-tail" or "errors" (got ${bashCap})`)
+    throw new Error(`cognitex: bashCap must be "head-tail" or "errors" (got ${bashCap})`)
   }
   let bashCapPatterns
   if (config.bashCapPatterns !== undefined) {
     if (config.bashCapPatterns instanceof RegExp) bashCapPatterns = config.bashCapPatterns
     else if (typeof config.bashCapPatterns === 'string') bashCapPatterns = new RegExp(config.bashCapPatterns, 'i')
-    else throw new Error(`smart-compaction: bashCapPatterns must be a string or RegExp (got ${typeof config.bashCapPatterns})`)
+    else throw new Error(`cognitex: bashCapPatterns must be a string or RegExp (got ${typeof config.bashCapPatterns})`)
   }
   const prompt = { report: true, ...(config.prompt ?? {}) }
   // T7: steer the compaction summary by injecting a conditional guidance
@@ -557,13 +558,13 @@ function body(ctx, config) {
     : { enabled: true, dir: join(homedir(), '.dsh', 'anchors'), everySteps: 15, stallSteps: 8, ...(config.anchor ?? {}) }
   if (anchorCfg.enabled) {
     if (!(Number.isInteger(anchorCfg.everySteps) && anchorCfg.everySteps >= 3)) {
-      throw new Error(`smart-compaction: anchor.everySteps must be an integer >= 3 (got ${anchorCfg.everySteps})`)
+      throw new Error(`cognitex: anchor.everySteps must be an integer >= 3 (got ${anchorCfg.everySteps})`)
     }
     if (!(Number.isInteger(anchorCfg.stallSteps) && anchorCfg.stallSteps >= 2)) {
-      throw new Error(`smart-compaction: anchor.stallSteps must be an integer >= 2 (got ${anchorCfg.stallSteps})`)
+      throw new Error(`cognitex: anchor.stallSteps must be an integer >= 2 (got ${anchorCfg.stallSteps})`)
     }
     if (typeof anchorCfg.dir !== 'string' || anchorCfg.dir === '') {
-      throw new Error('smart-compaction: anchor.dir must be a non-empty string')
+      throw new Error('cognitex: anchor.dir must be a non-empty string')
     }
   }
   // Per-agent anchor state: last step, last seen usage percent (to spot a
@@ -606,7 +607,7 @@ function body(ctx, config) {
     const next = tunedConfig(compaction.config, summaryMaxTokens)
     if (next === undefined) return
     compaction.config = next
-    info(`smart-compaction: compaction headroom and summary cap set to ${summaryMaxTokens} tokens`)
+    info(`cognitex: compaction headroom and summary cap set to ${summaryMaxTokens} tokens`)
   }
 
   // --- 2. diagnosis (see headroom.js): only fires when the tune is off ----
@@ -619,11 +620,11 @@ function body(ctx, config) {
     const policy = corePolicy(compaction.config, agent.session.requestHeader?.()?.config)
     const capped = policy && headroomCappedTrigger(contextWindow, policy)
     if (!capped) return
-    warn(`smart-compaction: compaction-basic will auto-compact at <=${capped.triggerPercent}% `
+    warn(`cognitex: compaction-basic will auto-compact at <=${capped.triggerPercent}% `
       + `(~${capped.triggerTokens} tokens) of this model's ${contextWindow}-token window, not `
       + `${policy.thresholdRatio * 100}%: its headroomTokens (${policy.headroomTokens}) is sized for `
       + `large hosted windows. Set headroomTokens: ${capped.suggestedHeadroom} on the preset's `
-      + 'compaction-basic row, or leave smart-compaction\'s summaryMaxTokens on.')
+      + 'compaction-basic row, or leave cognitex\'s summaryMaxTokens on.')
   }
 
   // --- 3. batched masking of stale tool output (see mask.js) -------------
@@ -676,7 +677,7 @@ function body(ctx, config) {
         if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true })
       }
       pruneRecallLog(recallLog)
-      info(`smart-compaction: hid ${result.masked} old tool outputs (~${result.tokensSaved} tokens); recall_output brings them back`)
+      info(`cognitex: hid ${result.masked} old tool outputs (~${result.tokensSaved} tokens); recall_output brings them back`)
     }
     return result
   }
@@ -732,7 +733,7 @@ function body(ctx, config) {
         freeze: freezeMessage,
       })
     if (result.masked > 0) {
-      info(`smart-compaction: curate hid ${result.masked} tool output(s) (~${result.tokensSaved} tokens); recall_output brings them back`)
+      info(`cognitex: curate hid ${result.masked} tool output(s) (~${result.tokensSaved} tokens); recall_output brings them back`)
     }
     return {
       dropped: result.masked,
@@ -798,7 +799,7 @@ function body(ctx, config) {
         const line = describeAssembly(out)
         if (!reported.has(line)) {
           reported.add(line)
-          info(`smart-compaction: system prompt ${line}`)
+          info(`cognitex: system prompt ${line}`)
         }
       }
       const trimmed = trimAssembly(out, prompt)
@@ -874,22 +875,35 @@ function body(ctx, config) {
       st.step = step
       const path = anchorOf(agent)
       const todos = currentTodos(session)
-      if (!existsSync(path)) {
+      const existingFile = existsSync(path) ? readAnchorFile(path) : null
+      if (existingFile === null) {
         const goal = firstUserText(session)
         if (goal) {
           st.goalFragment = goalFragment(goal)
           const ok = writeAnchorFile(path, renderAnchorFile({ existing: null, goalText: goal, todos, step, now: Date.now() }))
-          if (ok) info(`smart-compaction: task anchor scaffolded at ${path}`)
-          else warn(`smart-compaction: could not write the task anchor at ${path}`)
+          if (ok) info(`cognitex: task anchor scaffolded at ${path}`)
+          else warn(`cognitex: could not write the task anchor at ${path}`)
+        }
+      } else if (sectionBody(parseAnchorSections(existingFile).sections, SEC_GOAL).includes('automatically generated checkpoint')) {
+        // Self-heal: a goal that is a compaction checkpoint preamble (early
+        // bug scaffolded one) is re-captured from the real first message.
+        const goal = firstUserText(session)
+        if (goal) {
+          st.goalFragment = goalFragment(goal)
+          writeAnchorFile(path, renderAnchorFile({ existing: existingFile, goalText: goal, todos, step, now: Date.now() }))
+          info('cognitex: task anchor goal re-captured (was a checkpoint preamble)')
         }
       } else if (isBoundary) {
-        const existing = readAnchorFile(path)
-        const next = renderAnchorFile({ existing, goalText: null, todos, step, now: Date.now() })
-        if (existing !== null && next !== existing) writeAnchorFile(path, next)
+        const next = renderAnchorFile({ existing: existingFile, goalText: firstUserText(session), todos, step, now: Date.now() })
+        if (next !== existingFile) writeAnchorFile(path, next)
       }
       const completed = completedCountOf(todos)
       st.lastCompleted = completed
-      st.stalled = st.stall.observe(completed, step)
+      // No todo list on the surface (e.g. compaction swept the todo/write
+      // events away) is "no plan to measure", not "frozen progress" — a false
+      // stall. Only observe when there is an actual list.
+      if (Array.isArray(todos)) st.stalled = st.stall.observe(completed, step)
+      else st.stalled = false
     }
 
     /**
@@ -914,7 +928,7 @@ function body(ctx, config) {
         // Verify the checkpoint actually kept the goal; a small summarizer
         // paraphrasing it away is the exact failure this whole anchor exists for.
         if (st.goalFragment && !goalSurvived(agent.session, st.goalFragment)) {
-          warn('smart-compaction: the compaction summary lost the goal — re-injecting the anchor')
+          warn('cognitex: the compaction summary lost the goal — re-injecting the anchor')
         }
         st.lastInjectStep = step
         return renderAnchorInjection(file, { mode: 'compaction' })
@@ -942,7 +956,7 @@ function body(ctx, config) {
         if (!text) return decision
         const message = createUserMessage({
           content: [{ type: 'text', text }],
-          source: { kind: 'smart-compaction-anchor' },
+          source: { kind: 'cognitex-anchor' },
         })
         const lastClaimed = decision.messages.findLastIndex(m => messages.includes(m))
         return { ...decision, messages: decision.messages.toSpliced(lastClaimed + 1, 0, message) }
@@ -968,7 +982,7 @@ function body(ctx, config) {
     try {
       applyLoopGuard(ctx, config.loopGuard ?? {})
     } catch (error) {
-      warn(`smart-compaction: loop guard failed to start: ${error instanceof Error ? error.message : String(error)}`)
+      warn(`cognitex: loop guard failed to start: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -977,7 +991,7 @@ function body(ctx, config) {
   if (config.nudge !== false) {
     const n = { ...NUDGE_DEFAULTS, threshold: safeRatio === false ? DEFAULT_SAFE_POINT_RATIO : safeRatio, ...(config.nudge ?? {}) }
     if (!(n.threshold > 0 && n.threshold < 1 && n.within > 0 && n.within < n.threshold && n.step > 0)) {
-      throw new Error('smart-compaction: nudge needs 0 < threshold < 1, 0 < within < threshold, step > 0')
+      throw new Error('cognitex: nudge needs 0 < threshold < 1, 0 < within < threshold, step > 0')
     }
     const nudgeState = new WeakMap()
     ctx.on('tools/post-execute', async (exec, result, next) => {
@@ -1017,7 +1031,7 @@ function body(ctx, config) {
       contextWindow = ctx.get('sessionProjections')?.stateOf(agent.session, 'contextPressure')?.contextWindow
       if (compaction && contextWindow) diagnose(compaction, agent, contextWindow)
     } catch (error) {
-      warn(`smart-compaction: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
+      warn(`cognitex: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
     }
 
     // Anchor bookkeeping runs first (before any compaction): scaffold on the
@@ -1026,7 +1040,7 @@ function body(ctx, config) {
     try {
       anchorHooks.tick(agent, step, wasBoundary)
     } catch (error) {
-      warn(`smart-compaction: anchor tick failed: ${error instanceof Error ? error.message : String(error)}`)
+      warn(`cognitex: anchor tick failed: ${error instanceof Error ? error.message : String(error)}`)
     }
 
     // Safe point: compact past safeRatio. On a shared KV pool also compact at
@@ -1048,13 +1062,13 @@ function body(ctx, config) {
       // whole range anyway, so the marginal cache cost of masking is ~0.
       maskStale(agent, window ?? contextWindow, true)
       if (!overSafePointRatio(usage(), ratio)) return next()
-      if (share) info(`smart-compaction: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
-      info(`smart-compaction: safe-point compaction (${safe ? 'safe point' : share ? 'shared-pool backstop' : 'hard backstop'}, ratio ${ratio})`)
+      if (share) info(`cognitex: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
+      info(`cognitex: safe-point compaction (${safe ? 'safe point' : share ? 'shared-pool backstop' : 'hard backstop'}, ratio ${ratio})`)
       const result = await compactAgent(ctx, compaction, agent, signal, budget)
       if (result?.compacted) anchorHooks.compacted(agent)
     } catch (error) {
       // Never break the turn: core's own pressure trigger is still the backstop.
-      warn(`smart-compaction: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`)
+      warn(`cognitex: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`)
     }
     return next()
   }, { prepend: true })
@@ -1082,7 +1096,7 @@ const CURATE_DESCRIPTION =
   + 'immediately after a large tool result (a long read, a big diff, verbose bash output) whose '
   + 'content you no longer need verbatim, so the freed space is available for the next step '
   + 'instead of waiting for a compaction boundary. Pass the recall ids (the numbers from the '
-  + '"[smart-compaction: … Call recall_output with id \\"N\\" …]" markers) of the outputs to drop. '
+  + '"[cognitex: … Call recall_output with id \\"N\\" …]" markers) of the outputs to drop. '
   + 'Do NOT use it for results you are still working on, and do NOT use it as a substitute for '
   + 'compact_now at a task boundary — compact_now is for summarizing old history, curate is for '
   + 'hiding a specific output you are done with. Small outputs are skipped automatically: each '
@@ -1161,12 +1175,12 @@ export function parseAdaptiveConfig(value) {
   // e.g. a YAML string "false", a number, an array — is a config error, not
   // silently "on by default" (matches the strictness of the other parsers).
   if (value !== undefined && value !== true && !isPlainObject) {
-    throw new Error(`smart-compaction: adaptive must be true, false, or { minSamples } (got ${Array.isArray(value) ? 'array' : typeof value})`)
+    throw new Error(`cognitex: adaptive must be true, false, or { minSamples } (got ${Array.isArray(value) ? 'array' : typeof value})`)
   }
   let minSamples = ADAPTIVE_DEFAULT_MIN_SAMPLES
   if (isPlainObject && value.minSamples !== undefined) {
     if (!Number.isInteger(value.minSamples) || value.minSamples < 1) {
-      throw new Error(`smart-compaction: adaptive.minSamples must be a positive integer (got ${value.minSamples})`)
+      throw new Error(`cognitex: adaptive.minSamples must be a positive integer (got ${value.minSamples})`)
     }
     minSamples = value.minSamples
   }
@@ -1210,7 +1224,7 @@ export function parseSummaryHints(value) {
     return value === false ? null : DEFAULT_SUMMARY_HINTS
   }
   if (typeof value === 'string' && value.trim() !== '') return value.trim()
-  throw new Error(`smart-compaction: summaryHints must be true, false, or a non-empty string (got ${typeof value})`)
+  throw new Error(`cognitex: summaryHints must be true, false, or a non-empty string (got ${typeof value})`)
 }
 
 /** Turn a per-class afterSteps multiplier into concrete per-class thresholds. */
@@ -1328,7 +1342,7 @@ export function reapFullOutputDir(dir, { maxAgeMs = FULL_OUTPUT_MAX_AGE_MS, now 
 /** Save an uncapped bash output so the model can grep it later; undefined if the write fails. */
 function saveFullOutput(callId, text) {
   try {
-    const dir = join(tmpdir(), 'smart-compaction-output')
+    const dir = join(tmpdir(), 'cognitex-output')
     mkdirSync(dir, { recursive: true })
     reapFullOutputDir(dir)
     const file = join(dir, `${String(callId).replace(/[^\w.-]/g, '_')}.txt`)

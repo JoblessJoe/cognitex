@@ -47,6 +47,14 @@ const SECTION_ORDER = [SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_CURRENT, SEC_DECISION
 const SYNTHETIC_SOURCES = new Set(['agent-instructions', 'repeat-tool-reminder', 'tool-compact-now'])
 
 /**
+ * Compaction checkpoints arrive as ordinary user messages whose first text
+ * block opens with this framing (compaction-basic CHECKPOINT_PREAMBLE). They
+ * are harness-injected too — and a checkpoint must never become the anchor's
+ * "goal", or the anchor paraphrases the paraphrase.
+ */
+const CHECKPOINT_MARKER = 'This is an automatically generated checkpoint'
+
+/**
  * The anchor file path for a session id.
  * @param {string} dir anchor directory (e.g. ~/.dsh/anchors)
  * @param {string} sessionId
@@ -75,10 +83,12 @@ export function firstUserText(session) {
       .filter(b => b?.type === 'text' && typeof b.text === 'string')
       .map(b => b.text).join('\n').trim()
     if (!text) continue
-    if (fallback === null) fallback = text
+    // Compaction checkpoints are never the goal, even as a fallback.
+    if (text.startsWith(CHECKPOINT_MARKER)) continue
     const kind = message.source?.kind
     const synthetic = (kind !== undefined && SYNTHETIC_SOURCES.has(kind)) || message.source?.baseline === true
     if (!synthetic) return text
+    if (fallback === null) fallback = text
   }
   return fallback
 }
@@ -164,7 +174,10 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, percent
   const get = name => sectionBody(sections, name)
 
   // Goal: verbatim, only ever written once (first write wins; never paraphrased later).
+  // Self-heal: a goal that is actually a compaction checkpoint preamble (an
+  // early-version bug scaffolded one) is treated as empty and re-captured.
   let goal = get(SEC_GOAL)
+  if (goal.includes('automatically generated checkpoint')) goal = ''
   if (!goal && goalText) goal = truncate(goalText, GOAL_MAX_CHARS)
 
   // Why / decisions: preserve whatever is there; fill the template only if empty.
@@ -186,7 +199,10 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, percent
   const updated = `step ${step} · ${new Date(now).toISOString()}${percentUsed !== undefined ? ` · context ${Math.round(percentUsed)}%` : ''}`
 
   const out = []
-  if (preamble) out.push(preamble, '')
+  // The preamble may carry a stale "# Task anchor" heading from a previous
+  // render; drop it so re-renders never stack duplicate headings.
+  const preambleBody = preamble.replaceAll(/^#\s*Task anchor\s*$/gm, '').trim()
+  if (preambleBody) out.push(preambleBody, '')
   out.push(`# Task anchor`, '')
   pushSection(out, SEC_GOAL, goal || '_(unavailable)_')
   pushSection(out, SEC_WHY, why)
