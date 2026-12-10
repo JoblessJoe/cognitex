@@ -3,4 +3,4 @@
 # `context_status` tools — nothing to configure, the tool takes no config.
 - insert:
     - id: tool-compact-now
-      name: 'smart-compaction'
+      name: 'cognitex'
