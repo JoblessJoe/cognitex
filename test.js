@@ -1241,3 +1241,29 @@ main().catch((error) => {
   }
   console.log('anchor synthetic-source skip ok')
 }
+
+// mask: structural detection via message.source, not just text pattern
+{
+  const { isMaskedMessage, MASK_SOURCE } = await import('./mask.js')
+  // A message carrying the cognitex source is masked even with NO marker text
+  // (e.g. a model quoting an old marker would false-positive on text alone).
+  assert.ok(isMaskedMessage({ source: MASK_SOURCE, content: [{ type: 'text', text: 'real content' }] }), 'source => masked')
+  // Text-only marker still detected (fallback for old sessions).
+  assert.ok(isMaskedMessage({ content: [{ type: 'text', text: '[cognitex: older tool output hidden (5k chars). Call recall_output with id "12" to get the full original back.]' }] }), 'text marker => masked')
+  // A plain message is not masked.
+  assert.ok(!isMaskedMessage({ content: [{ type: 'text', text: 'just some output' }] }), 'plain => not masked')
+  console.log('mask structural detection ok')
+}
+
+// reads: configurable read/write tool names (read cap no longer assumes 'read')
+{
+  const { isReadToolName, isWriteToolName, DEFAULT_READ_TOOLS } = await import('./reads.js')
+  assert.ok(isReadToolName('read'), 'default read matches')
+  assert.ok(isReadToolName('Read'), 'case-insensitive')
+  assert.ok(!isReadToolName('write'), 'write is not read')
+  assert.ok(isReadToolName('read_file', ['read_file']), 'custom name matches')
+  assert.ok(!isReadToolName('read_file'), 'custom name not in default list')
+  assert.ok(isWriteToolName('write') && !isWriteToolName('read'), 'write matcher')
+  assert.deepEqual(DEFAULT_READ_TOOLS, ['read'], 'default is dsh read')
+  console.log('reads tool-name config ok')
+}

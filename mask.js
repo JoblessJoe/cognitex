@@ -78,10 +78,30 @@ export function textChars(blocks) {
   return chars
 }
 
+/**
+ * Structural marker: our replacements carry a `cognitex` source on the message
+ * (the same `source` field the trim stubs use, which the session preserves).
+ * The text pattern below is the fallback for sessions written before this
+ * existed, and for results rewritten by other tooling that drop the source.
+ */
+export const MASK_SOURCE = { kind: 'cognitex' }
+
 /** Whether a tool result's content already carries one of our markers. */
 export function isMasked(blocks) {
   return (blocks ?? []).some(b => b?.type === 'text' && typeof b.text === 'string'
     && /\[(?:smart-compaction|cognitex): [^\]]*Call recall_output with id "\d+"/.test(b.text))
+}
+
+/**
+ * The stronger, structural check: a result is masked when its message carries
+ * the `cognitex` source, or (fallback) its text matches the marker pattern.
+ * Text alone is fragile — a model quoting an old marker would false-positive —
+ * so callers that have the message should use this.
+ * @param {any} message - the derived tool-result message (may be undefined).
+ */
+export function isMaskedMessage(message) {
+  if (message?.source?.kind === 'cognitex') return true
+  return isMasked(message?.content)
 }
 
 /**
@@ -160,7 +180,7 @@ export function staleToolResults(session, {
     }
     if (event.type !== 'tool/result') continue
     const message = session.deriveEventMessage(event)
-    if (!message || !Array.isArray(message.content) || isMasked(message.content)) continue
+    if (!message || !Array.isArray(message.content) || isMaskedMessage(message)) continue
     const name = toolNameForCalls(calls, message)
     if (name !== undefined && excluded.has(name)) continue
     // T6: a recalled-often class is kept visible longer (its age gate is raised).
@@ -271,7 +291,7 @@ export function curateCandidates(session, ids, { minChars = 0 } = {}) {
       skipped.push({ id, reason: 'not a restorable tool result' })
       continue
     }
-    if (isMasked(message.content)) {
+    if (isMaskedMessage(message)) {
       skipped.push({ id, reason: 'already hidden' })
       continue
     }
@@ -354,7 +374,7 @@ export function maskResults(session, candidates, { previewChars, estimate, freez
       ? staleMarker
       : (_text, at) => outdatedReadMarker(candidate, at)
     const preview = candidate.reason === undefined ? previewChars : 0
-    const replacement = freeze({ ...message, content: maskedContent(message.content, seq, preview, markerFor) })
+    const replacement = freeze({ ...message, source: MASK_SOURCE, content: maskedContent(message.content, seq, preview, markerFor) })
     const before = estimate(message)
     const after = estimate(replacement)
     if (after >= before) continue
