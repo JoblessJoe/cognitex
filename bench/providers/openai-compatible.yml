@@ -1,0 +1,24 @@
+# Provider template for dsh-llm-llamacpp (works for llama.cpp, Strata and other servers that expose
+# n_ctx / context_length on /v1/models). Placeholders are filled by bench.mjs.
+# To benchmark another model or server, copy this file and pass it with --provider-template.
+- id: agent-default-model
+  config:
+    provider: bench
+    model: bench-model
+- id: llm-llamacpp
+  config:
+    provider: llamacpp
+    displayName: bench
+    models: []
+    baseURL: {{BASE_URL}}
+    routes:
+      - provider: bench
+        displayName: bench
+        models:
+          - id: bench-model
+            baseURL: {{BASE_URL}}
+            serverModel: {{SERVER_MODEL}}
+            contextWindow: {{WINDOW}}
+            reasoning: effort
+            efforts: [off, low, high, xhigh]
+            defaultReasoningEffort: {{EFFORT}}
