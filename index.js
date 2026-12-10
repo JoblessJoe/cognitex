@@ -939,10 +939,10 @@ function body(ctx, config) {
         st.lastStallInject = step
         return renderAnchorInjection(file, { mode: 'stall', stalledSteps: st.stall.stalledSteps, completed: st.lastCompleted })
       }
-      if (step - st.lastInjectStep >= anchorCfg.everySteps) {
-        st.lastInjectStep = step
-        return renderAnchorInjection(file, { mode: 'periodic' })
-      }
+      // Periodic anchors ride on the previous tool result (see post-execute
+      // below), NOT a mid-turn user message: a new user turn makes Qwen's chat
+      // template re-render every earlier assistant turn, which breaks the whole
+      // llama.cpp prefix cache (measured: cacheRead collapses at step 15/30).
       return null
     }
 
@@ -962,6 +962,23 @@ function body(ctx, config) {
         })
         const lastClaimed = decision.messages.findLastIndex(m => messages.includes(m))
         return { ...decision, messages: decision.messages.toSpliced(lastClaimed + 1, 0, message) }
+      } catch {
+        return decision
+      }
+    })
+
+    ctx.on('tools/post-execute', async (exec, result, next) => {
+      const decision = await next()
+      try {
+        const st = exec.agent && anchorState.get(exec.agent)
+        if (!st || exec.name === 'compact_now' || exec.name === 'context_status') return decision
+        if (decision?.kind !== 'accept' || decision.value !== undefined || result?.isError) return decision
+        if (st.step + 1 - st.lastInjectStep < anchorCfg.everySteps) return decision
+        const content = decision.content ?? result?.content
+        const file = readAnchorFile(anchorOf(exec.agent))
+        if (!Array.isArray(content) || file === null) return decision
+        st.lastInjectStep = st.step + 1
+        return { ...decision, content: [...content, { type: 'text', text: renderAnchorInjection(file, { mode: 'periodic' }) }] }
       } catch {
         return decision
       }
