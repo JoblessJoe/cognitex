@@ -72,7 +72,8 @@ export const DEFAULT_SUMMARY_HINTS =
   + '(2) the current task state, todo status, and the single next action, '
   + '(3) exact file paths and line references being worked on, '
   + '(4) explicit user decisions and corrections, WITH the rationale for any direction-changing choice, '
-  + '(5) open questions and unresolved errors, (6) recall ids of masked outputs still needed. '
+  + '(5) open questions and unresolved errors, (6) recall ids of masked outputs still needed, '
+  + '(7) if a "[task anchor]" message appears in the conversation, restate its Goal and Current step in the checkpoint. '
   + 'Drop re-derivable payloads (raw tool output, code listings that are in files).'
 
 /**

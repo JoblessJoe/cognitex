@@ -933,7 +933,7 @@ function body(ctx, config) {
           warn('cognitex: the compaction summary lost the goal — re-injecting the anchor')
         }
         st.lastInjectStep = step
-        return renderAnchorInjection(file, { mode: 'compaction' })
+        return compactionAnchorText(file, liveRecallIds(agent.session, { max: 20 }))
       }
       if (st.stalled && step - st.lastStallInject >= anchorCfg.stallSteps) {
         st.lastStallInject = step
@@ -1242,6 +1242,11 @@ function afterStepsByNameFor(base, multiplier) {
  * back; "nothing masked yet" when there are none.
  * @param {string[]|undefined} recallIds - live recall ids (oldest first, ≤10).
  */
+export function compactionAnchorText(file, recallIds) {
+  const base = renderAnchorInjection(file, { mode: 'compaction' })
+  return recallIds.length ? `${base} ${rehydrationHint(recallIds)}` : base
+}
+
 export function rehydrationHint(recallIds) {
   if (!Array.isArray(recallIds) || recallIds.length === 0) {
     return 'Nothing masked yet — no recall ids available.'

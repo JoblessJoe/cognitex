@@ -22,7 +22,7 @@ import { compactRange } from './compact.js'
 import { snapshot } from './index.js'
 import { nextNudge } from './nudge.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
+import { compactionAnchorText, bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -1267,3 +1267,12 @@ main().catch((error) => {
   assert.deepEqual(DEFAULT_READ_TOOLS, ['read'], 'default is dsh read')
   console.log('reads tool-name config ok')
 }
+
+// goal-anchor research gaps: summary hint cross-references the anchor; auto compaction lists live recall ids
+assert.ok(DEFAULT_SUMMARY_HINTS.includes('[task anchor]'))
+{
+  const file = '# Task anchor\n\n## Goal (verbatim — do not paraphrase)\nShip the thing\n'
+  assert.ok(compactionAnchorText(file, ['4', '9']).includes('Recall ids still available via recall_output (oldest first): 4, 9.'))
+  assert.ok(!compactionAnchorText(file, []).includes('recall_output'))
+}
+console.log('anchor research-gap tests ok')
