@@ -35,7 +35,7 @@ import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finished
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
 import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
-import { capBashText, supersededReads, toolCallsById, toolNameForCalls } from './reads.js'
+import { capBashText, supersededReads, toolCallsById, toolNameForCalls, DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
 import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { parseSeq, recallToolOutput } from './recall.js'
@@ -75,6 +75,8 @@ export const Config = z.object({
     batchRatio: z.number().min(0.01).max(0.5),
     dedupeReads: z.boolean(),
     neverMask: z.array(z.string()).default([...MASK_DEFAULTS.neverMask]),
+    readTools: z.array(z.string()).default([...DEFAULT_READ_TOOLS]),
+    writeTools: z.array(z.string()).default([...DEFAULT_WRITE_TOOLS]),
   })).volatile().description('Hide old, big tool output (recallable). false = never.'),
   bashMaxChars: off(z.natural().min(500)).volatile().description('Cut one bash result longer than this. Default 4000; false = no cap.'),
   bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
@@ -650,7 +652,7 @@ function body(ctx, config) {
     const stale = staleToolResults(session, staleOptions)
     const outdated = mask.dedupeReads === false
       ? []
-      : supersededReads(session, { minChars: mask.dedupeMinChars, isMasked })
+      : supersededReads(session, { minChars: mask.dedupeMinChars, readTools: mask.readTools ?? DEFAULT_READ_TOOLS, writeTools: mask.writeTools ?? DEFAULT_WRITE_TOOLS, isMasked })
     // An outdated read gets the clearer "outdated" marker even if it is also old.
     const bySeq = new Map(stale.map(c => [c.seq, c]))
     for (const c of outdated) bySeq.set(c.seq, c)

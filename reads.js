@@ -109,13 +109,31 @@ function textOf(message) {
 }
 
 /**
+ * Default tool names for the file-read housekeeping. dsh's fs tools are named
+ * `read`/`write`, but a profile can alias or replace them — configurable via
+ * `readTools`/`writeTools` so the cap never silently stops matching.
+ */
+export const DEFAULT_READ_TOOLS = ['read']
+export const DEFAULT_WRITE_TOOLS = ['write']
+
+/** Whether a call name is one of the file-read tools (case-insensitive). */
+export function isReadToolName(name, readTools = DEFAULT_READ_TOOLS) {
+  return typeof name === 'string' && readTools.some(t => t.toLowerCase() === name.toLowerCase())
+}
+
+/** Whether a call name is one of the file-write tools (case-insensitive). */
+export function isWriteToolName(name, writeTools = DEFAULT_WRITE_TOOLS) {
+  return typeof name === 'string' && writeTools.some(t => t.toLowerCase() === name.toLowerCase())
+}
+
+/**
  * Read results whose content a later read (covering the same lines) or a
  * later `write` of the same path has made outdated, oldest first.
  * @param {any} session - `{ surface: { nodes }, eventAt, deriveEventMessage }`.
- * @param {{ minChars: number, readTool?: string, writeTool?: string, isMasked: (blocks: any[]) => boolean }} options
+ * @param {{ minChars: number, readTools?: string[], writeTools?: string[], isMasked: (blocks: any[]) => boolean }} options
  * @returns {{ seq: number, event: any, message: any, path: string, range: { first: number, last: number } | undefined, reason: 'reread' | 'rewritten' }[]}
  */
-export function supersededReads(session, { minChars, readTool = 'read', writeTool = 'write', isMasked }) {
+export function supersededReads(session, { minChars, readTools = DEFAULT_READ_TOOLS, writeTools = DEFAULT_WRITE_TOOLS, isMasked }) {
   const calls = toolCallsById(session)
   const nodes = [...session.surface.nodes]
   // Walk newest -> oldest, remembering what later reads/writes covered.
@@ -130,11 +148,11 @@ export function supersededReads(session, { minChars, readTool = 'read', writeToo
     const call = calls.get(callIdOf(message))
     const path = call?.args?.file_path
     if (typeof path !== 'string') continue
-    if (call.name === writeTool) {
+    if (isWriteToolName(call.name, writeTools)) {
       laterWrite.add(path)
       continue
     }
-    if (call.name !== readTool) continue
+    if (!isReadToolName(call.name, readTools)) continue
     const text = textOf(message)
     const range = readRange(text)
     const covered = range !== undefined
