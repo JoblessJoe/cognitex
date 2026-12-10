@@ -1,6 +1,6 @@
 {
   "name": "cognitex",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Context engineering for local LLMs: a durable goal anchor, loop guard, safe-point compaction, and output masking so small models stay on track over long agentic tasks.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/cognitex",

@@ -62,7 +62,7 @@ export const Config = z.object({
   hardRatio: off(z.number().min(0.5).max(0.98)).volatile()
     .description('Compact at ANY step past this share of the window, even mid-task. Default 0.85; false = off.'),
   safePointRatio: off(z.number().min(0.2).max(0.95)).volatile()
-    .description('Compact on its own once usage passes this share of the window and a job just finished. Default 0.8; false = never.'),
+    .description('Compact on its own once usage passes this share of the window and a job just finished. Default 0.65; false = never.'),
   nudge: off(z.object({
     threshold: z.number().min(0.2).max(0.95),
     within: z.number().min(0.02).max(0.5),
@@ -189,7 +189,7 @@ function usageOf(ctx, session) {
  *     (default `safePointRatio`): from `threshold - within` (0.15), every `step`
  *     (0.05). The model decides; `false` turns it off.
  *   - `safePointRatio`: usage fraction (0-1) at which finishing a todo item
- *     compacts automatically; `false` turns it off. Default 0.8.
+ *     compacts automatically; `false` turns it off. Default 0.65.
  *   - `summaryMaxTokens`: headroom and summary cap forced onto the live
  *     compaction-basic engine; `false` leaves the engine alone. Default 16384.
  *   - `mask`: batched masking of stale tool output and outdated file reads;

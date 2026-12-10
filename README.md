@@ -42,7 +42,7 @@ All keys are optional; `false` disables a feature.
 - id: tool-compact-now
   name: 'cognitex'
   config:
-    safePointRatio: 0.75      # compact on todo completion past this usage share
+    safePointRatio: 0.65      # compact on todo completion past this usage share
     hardRatio: 0.85           # compact at ANY step past this share
     anchor:
       everySteps: 15          # re-inject the anchor every N steps
