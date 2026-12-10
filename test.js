@@ -1226,3 +1226,18 @@ main().catch((error) => {
   assert.ok(parseAnchorSections(r3).sections.some(s => s.name === SEC_GOAL), 'sections still parse')
   console.log('anchor fixes ok')
 }
+
+// anchor: all harness-injected source kinds are skipped when finding the goal
+{
+  const { firstUserText } = await import('./anchor.js')
+  const um = (text, source) => ({
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text }], ...(source ? { source } : {}) } },
+  })
+  const mk = msgs => ({ surface: { nodes: msgs.map((_, i) => i) }, eventAt: s => msgs[s], deriveEventMessage: e => e.data.message })
+  for (const kind of ['time-context', 'session-reference', 'tmux-context', 'agent-instructions', 'repeat-tool-reminder']) {
+    const s = mk([um(`injected ${kind} noise`, { kind }), um('the real user goal')])
+    assert.equal(firstUserText(s), 'the real user goal', `${kind} is skipped`)
+  }
+  console.log('anchor synthetic-source skip ok')
+}
