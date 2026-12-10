@@ -18,9 +18,10 @@
  */
 
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { isReadToolName, isWriteToolName, DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './reads.js'
 
 const MARKER = '[trimmed'
-const SOURCE = { kind: 'smart-compaction' }
+const SOURCE = { kind: 'cognitex' }
 /** Below this a stub isn't worth the provider prefix-cache reset. */
 const MIN_CHARS = 800
 
@@ -31,9 +32,11 @@ const parse = json => { try { return JSON.parse(json) } catch { return {} } }
 /**
  * Pick stale content. Pure.
  * @param {{ seq: any, type: string, message: any }[]} nodes - current surface, in order.
+ * @param {{ readTools?: string[], writeTools?: string[] }} [toolNames] - which
+ *   call names count as file read/write; defaults to dsh's `read`/`write`.
  * @returns {{ results: { seq: any, text: string, saved: number }[], writes: { seqs: any[], text: string, saved: number }[] }}
  */
-export function findStale(nodes) {
+export function findStale(nodes, { readTools = DEFAULT_READ_TOOLS, writeTools = DEFAULT_WRITE_TOOLS } = {}) {
   const calls = new Map()
   for (const node of nodes) {
     if (node.type !== 'assistant/message') continue
@@ -52,11 +55,11 @@ export function findStale(nodes) {
       const call = calls.get(message.toolCallId)
       const text = textOf(message)
       // Only a read that reached end of file, unpruned, holds the whole file.
-      if (call?.name === 'read' && !message.isError && text.includes('(End of file - total') && !text.includes('tool result middle pruned')) {
+      if (isReadToolName(call?.name, readTools) && !message.isError && text.includes('(End of file - total') && !text.includes('tool result middle pruned')) {
         intactReads.add(message.toolCallId)
       }
       if (call === undefined || message.isError || text.startsWith(MARKER) || text.length < MIN_CHARS) continue
-      if (call.name === 'read' && supersededFile.has(call.args.file_path)) {
+      if (isReadToolName(call.name, readTools) && supersededFile.has(call.args.file_path)) {
         results.push({ seq, saved: text.length, text: `${MARKER}: old read of ${call.args.file_path}; it was re-read or rewritten later — read it again if needed]` })
       } else if (call.name === 'bash' && rerunCommand.has(call.args.command)) {
         results.push({ seq, saved: text.length, text: `${MARKER}: output of an earlier run; the same command ran again later]` })
@@ -66,12 +69,12 @@ export function findStale(nodes) {
       const toolCalls = message.content.filter(b => b.type === 'tool-call')
       for (const b of [...toolCalls].reverse()) {
         const args = parse(b.arguments)
-        if (b.name === 'write') {
+        if (isWriteToolName(b.name, writeTools)) {
           if (supersededFile.has(args.file_path) && b.arguments.length >= MIN_CHARS) {
             stale.push(`${args.file_path} (${String(args.content ?? '').split('\n').length} lines)`)
           }
           supersededFile.add(args.file_path)
-        } else if (b.name === 'read' && intactReads.has(b.id) && (args.offset ?? 1) === 1) {
+        } else if (isReadToolName(b.name, readTools) && intactReads.has(b.id) && (args.offset ?? 1) === 1) {
           supersededFile.add(args.file_path)
         } else if (b.name === 'bash') {
           rerunCommand.add(args.command)
@@ -127,7 +130,7 @@ export function trimSession(session, meter, minSavedChars) {
       shadowedSeqs: [seq],
       shadowedTokenCount: meter.estimateMessage(original),
     })
-    session.append('tool/result', { ...event.data, message: { ...original, content: [{ type: 'text', text }] } }, {
+    session.append('tool/result', { ...event.data, message: { ...original, source: SOURCE, content: [{ type: 'text', text }] } }, {
       surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
       sourceEventSeqs: [seq],
     })
