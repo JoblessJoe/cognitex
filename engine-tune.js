@@ -15,6 +15,17 @@
 export const DEFAULT_SUMMARY_MAX_TOKENS = 16_384
 
 /**
+ * Default headroom/summary cap for a window: ~5% of it in 1k steps, floor 4096
+ * (compaction-basic's own small-window example), cap 16384. A flat 16384 put the
+ * trigger at ~50% of a 64k window once the 16k reply reserve is counted.
+ * @param {number | undefined} contextWindow
+ */
+export function scaledSummaryMaxTokens(contextWindow) {
+  if (!(contextWindow > 0)) return DEFAULT_SUMMARY_MAX_TOKENS
+  return Math.min(DEFAULT_SUMMARY_MAX_TOKENS, Math.max(4096, Math.floor((contextWindow * 0.05) / 1024) * 1024))
+}
+
+/**
  * @param {any} config - the engine's current resolved config.
  * @param {number} summaryMaxTokens
  * @returns {object | undefined} the replacement config, or undefined when nothing changes.
