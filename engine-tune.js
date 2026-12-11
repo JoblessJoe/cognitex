@@ -26,16 +26,32 @@ export function scaledSummaryMaxTokens(contextWindow) {
 }
 
 /**
+ * Summary OUTPUT budget, decoupled from the headroom (2026-12-11). Measured on
+ * 64k `project` runs: successful summaries ran median 3291 / p90 4832 / max
+ * 5301 tokens (chars/4 estimate) — the ~5% headroom scaling (4096 at 64k)
+ * truncated legitimate content. ~12% of the window, floor 4096, cap 16384,
+ * covers p90 with margin at 60k+ while still leaving room inside the window
+ * (headroom still bounds the summary call). Below 60k the result floors at
+ * 4096; sub-60k windows are stress territory, not an optimization target.
+ * @param {number | undefined} contextWindow
+ */
+export function scaledSummaryCap(contextWindow) {
+  if (!(contextWindow > 0)) return DEFAULT_SUMMARY_MAX_TOKENS
+  return Math.min(DEFAULT_SUMMARY_MAX_TOKENS, Math.max(4096, Math.floor((contextWindow * 0.12) / 1024) * 1024))
+}
+
+/**
  * @param {any} config - the engine's current resolved config.
- * @param {number} summaryMaxTokens
+ * @param {number} summaryMaxTokens - headroom budget (trigger fix).
+ * @param {number} [summaryCap] - summary output budget; defaults to the headroom.
  * @returns {object | undefined} the replacement config, or undefined when nothing changes.
  */
-export function tunedConfig(config, summaryMaxTokens) {
+export function tunedConfig(config, summaryMaxTokens, summaryCap = summaryMaxTokens) {
   if (config === null || typeof config !== 'object') return undefined
   const { headroomTokens, maxTokens } = config
   if (typeof headroomTokens !== 'number' || typeof maxTokens !== 'number') return undefined
   const nextHeadroom = Math.min(headroomTokens, summaryMaxTokens)
-  const nextMax = Math.min(maxTokens, summaryMaxTokens)
+  const nextMax = Math.min(maxTokens, summaryCap)
   if (nextHeadroom === headroomTokens && nextMax === maxTokens) return undefined
   return { ...config, headroomTokens: nextHeadroom, maxTokens: nextMax }
 }

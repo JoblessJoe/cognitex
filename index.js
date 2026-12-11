@@ -33,7 +33,7 @@ import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
 import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
-import { DEFAULT_SUMMARY_MAX_TOKENS, scaledSummaryMaxTokens, tunedConfig } from './engine-tune.js'
+import { DEFAULT_SUMMARY_MAX_TOKENS, scaledSummaryMaxTokens, scaledSummaryCap, tunedConfig } from './engine-tune.js'
 import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, supersededReads, toolCallsById, toolNameForCalls, DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
@@ -82,7 +82,7 @@ export const Config = z.object({
   bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
   bashCapPatterns: z.string().volatile().description('Regex for error lines when bashCap is "errors".'),
   maxOutputTokens: off(z.natural().min(1024)).volatile().description('Reply reserve per request. Default 16384; false = leave as is.'),
-  summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Compaction headroom and summary cap. Default ~5% of the window (4096-16384); false = leave the engine alone.'),
+  summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Force compaction headroom AND summary cap to this value. Default (unset): headroom ~5% of the window, summary cap ~12% (both 4096-16384); false = leave the engine alone.'),
   adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).volatile().description('Learn from recall_output which output is safe to hide sooner.'),
   summaryHints: z.union([z.boolean(), z.string()]).volatile().description('Add a short hint telling the summarizer what to keep. false = off.'),
   anchor: off(z.object({
@@ -192,8 +192,10 @@ function usageOf(ctx, session) {
  *     (0.05). The model decides; `false` turns it off.
  *   - `safePointRatio`: usage fraction (0-1) at which finishing a todo item
  *     compacts automatically; `false` turns it off. Default 0.65.
- *   - `summaryMaxTokens`: headroom and summary cap forced onto the live
- *     compaction-basic engine; `false` leaves the engine alone. Default 16384.
+ *   - `summaryMaxTokens`: force headroom AND summary cap onto the live
+ *     compaction-basic engine; `false` leaves the engine alone. Default
+ *     (unset): headroom ~5% of the window, summary cap ~12% (see
+ *     engine-tune.js); measured summaries at 64k run p90 ~4.8k tokens.
  *   - `mask`: batched masking of stale tool output and outdated file reads;
  *     `false` turns it off.
  *   - `maxOutputTokens`: cap on each request's reply reserve; `false` = off. Default 16384.
@@ -603,14 +605,18 @@ function body(ctx, config) {
   // --- 1. engine tune (see engine-tune.js) --------------------------------
   // compaction-basic's 65,536-token headroom pulls its trigger down to ~33-45%
   // on 128k-class local models. Shrink it (and the summary cap) on the live
-  // preset engine before its own pre-step check runs.
+  // preset engine before its own pre-step check runs. An explicit
+  // `summaryMaxTokens` still overrides both; by default the two budgets scale
+  // independently (headroom ~5% = trigger fix, summary cap ~12% = output room,
+  // measured summaries at 64k run p90 ~4.8k tokens).
   function tuneEngine(compaction, window) {
     if (summaryMaxTokens === false || !compaction) return
-    const cap = config.summaryMaxTokens ?? scaledSummaryMaxTokens(window)
-    const next = tunedConfig(compaction.config, cap)
+    const headroom = config.summaryMaxTokens ?? scaledSummaryMaxTokens(window)
+    const cap = config.summaryMaxTokens ?? scaledSummaryCap(window)
+    const next = tunedConfig(compaction.config, headroom, cap)
     if (next === undefined) return
     compaction.config = next
-    info(`cognitex: compaction headroom and summary cap set to ${cap} tokens`)
+    info(`cognitex: compaction headroom set to ${headroom} tokens, summary cap ${cap}`)
   }
 
   // --- 2. diagnosis (see headroom.js): only fires when the tune is off ----
