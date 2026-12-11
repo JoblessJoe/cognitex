@@ -107,6 +107,8 @@ async function run(o) {
   const runsFile = join(outDir, 'runs.jsonl')
   const done = new Set(existsSync(runsFile) ? readFileSync(runsFile, 'utf8').split('\n').filter(Boolean).map(l => { const r = JSON.parse(l); return `${r.task}|${r.window}|${r.arm}|${r.seed}` }) : [])
 
+  // forge: --arm-file <json> adds one arm (name = file basename), shape {profile, cognitex?, extraYaml?}; profile must be cxb-on or cxb-off
+  if (o['arm-file']) ARMS[basename(o['arm-file'], '.json')] = JSON.parse(readFileSync(resolve(o['arm-file']), 'utf8'))
   for (const a of arms) if (!ARMS[a]) throw new Error(`unknown arm ${a}; known: ${Object.keys(ARMS)}`)
   ensureProfile(dshHome, 'cxb-off'); ensureProfile(dshHome, 'cxb-on', o.cognitex ?? `link:${ROOT}`)
   const mods = {}; for (const t of tasks) mods[t] = await import(`./tasks/${t}/index.mjs`)
