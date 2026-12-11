@@ -32,6 +32,8 @@ export const ARMS = {
   // (dsh's own default, 65,536, is larger than a small window, so compaction never fires - an unfair strawman).
   baseline: { profile: 'cxb-off', extraYaml: '- id: compaction-basic\n  config: { headroomTokens: 4096, thresholdRatio: 0.8, maxTokens: 4096 }\n' },
   on: { profile: 'cxb-on', cognitex: {} },
+  // same as `on` but compacts at 80% (65% thrashes on small windows)
+  'on-80': { profile: 'cxb-on', cognitex: { safePointRatio: 0.8 } },
   'on-no-anchor': { profile: 'cxb-on', cognitex: { anchor: false } },
   'on-no-mask': { profile: 'cxb-on', cognitex: { mask: false } },
   'on-no-loopguard': { profile: 'cxb-on', cognitex: { loopGuard: false } },
@@ -173,6 +175,8 @@ async function run(o) {
       for (const m of rec.perModule ?? []) { const ed = rec.edits.find(x => x.file.endsWith(`mod_${String(m.i).padStart(2, '0')}.js`)); if (ed) Object.assign(m, { editStep: ed.step, promptAtEdit: ed.prompt, compactionsBeforeEdit: ed.compactionsBefore }) }
       try { execFileSync('git', ['add', '-A'], { cwd: workdir }); writeFileSync(join(outDir, 'diffs', `${job.task}-${job.window}-${job.arm}-${job.seed}.patch`), execFileSync('git', ['diff', '--cached', '--stat', '-p', 'HEAD'], { cwd: workdir, maxBuffer: 1 << 26 }).subarray(0, 400_000)) } catch {}
       copyFileSync(sess, join(outDir, 'transcripts', `${job.task}-${job.window}-${job.arm}-${job.seed}.zst`))
+      // transcript is saved; drop the dsh session folder so bench runs don't clutter the dsh UI
+      const sd = dirname(dirname(sess)); if (basename(sd).includes(basename(workdir))) rmSync(sd, { recursive: true, force: true })
     }
     appendFileSync(runsFile, JSON.stringify(rec) + '\n')
     console.log(rec.invalid ? 'INVALID (no session)' : `success=${rec.success}${rec.sys?.contaminated ? ' ⚠ ' + rec.sys.reasons.join('; ') : ''} steps=${rec.steps} peak=${rec.promptPeak} ${Math.round(r.wallS)}s${r.timedOut ? ' TIMEOUT' : ''}`)

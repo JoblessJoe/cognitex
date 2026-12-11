@@ -935,11 +935,7 @@ function body(ctx, config) {
         st.lastInjectStep = step
         return compactionAnchorText(file, liveRecallIds(agent.session, { max: 20 }))
       }
-      if (st.stalled && step - st.lastStallInject >= anchorCfg.stallSteps) {
-        st.lastStallInject = step
-        return renderAnchorInjection(file, { mode: 'stall', stalledSteps: st.stall.stalledSteps, completed: st.lastCompleted })
-      }
-      // Periodic anchors ride on the previous tool result (see post-execute
+      // Stall + periodic anchors ride on the previous tool result (see post-execute
       // below), NOT a mid-turn user message: a new user turn makes Qwen's chat
       // template re-render every earlier assistant turn, which breaks the whole
       // llama.cpp prefix cache (measured: cacheRead collapses at step 15/30).
@@ -973,12 +969,18 @@ function body(ctx, config) {
         const st = exec.agent && anchorState.get(exec.agent)
         if (!st || exec.name === 'compact_now' || exec.name === 'context_status') return decision
         if (decision?.kind !== 'accept' || decision.value !== undefined || result?.isError) return decision
-        if (st.step + 1 - st.lastInjectStep < anchorCfg.everySteps) return decision
+        const next = st.step + 1
+        const stall = st.stalled && next - st.lastStallInject >= anchorCfg.stallSteps
+        if (!stall && next - st.lastInjectStep < anchorCfg.everySteps) return decision
         const content = decision.content ?? result?.content
         const file = readAnchorFile(anchorOf(exec.agent))
         if (!Array.isArray(content) || file === null) return decision
-        st.lastInjectStep = st.step + 1
-        return { ...decision, content: [...content, { type: 'text', text: renderAnchorInjection(file, { mode: 'periodic' }) }] }
+        st.lastInjectStep = next
+        if (stall) st.lastStallInject = next
+        const text = stall
+          ? renderAnchorInjection(file, { mode: 'stall', stalledSteps: st.stall.stalledSteps, completed: st.lastCompleted })
+          : renderAnchorInjection(file, { mode: 'periodic' })
+        return { ...decision, content: [...content, { type: 'text', text }] }
       } catch {
         return decision
       }
