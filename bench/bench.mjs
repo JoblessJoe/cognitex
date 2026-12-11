@@ -5,7 +5,7 @@
 //   node bench/bench.mjs report bench/results/<run-dir>
 //   node bench/bench.mjs run --smoke      # 1 tiny run per arm to check your setup
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync, readFileSync, existsSync, appendFileSync, rmSync, copyFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync, existsSync, appendFileSync, rmSync, copyFileSync, symlinkSync } from 'node:fs'
 import { join, resolve, dirname, basename } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -34,6 +34,8 @@ export const ARMS = {
   on: { profile: 'cxb-on', cognitex: {} },
   // same as `on` but compacts at 80% (65% thrashes on small windows)
   'on-80': { profile: 'cxb-on', cognitex: { safePointRatio: 0.8 } },
+  // 80% ratio AND an 8k summary reserve: the default 16k reserve made compaction fire at ~50% of a 64k window
+  'on-8k': { profile: 'cxb-on', cognitex: { safePointRatio: 0.8, summaryMaxTokens: 8192 } },
   'on-no-anchor': { profile: 'cxb-on', cognitex: { anchor: false } },
   'on-no-mask': { profile: 'cxb-on', cognitex: { mask: false } },
   'on-no-loopguard': { profile: 'cxb-on', cognitex: { loopGuard: false } },
@@ -62,7 +64,7 @@ function patchFor(template, vars, cognitexCfg, extraYaml = '') {
 
 function runDsh({ o, profile, patch, workdir, prompt, timeoutS, logFile, onSpawn, extraArgs = [] }) {
   const args = [profile, '--patch', patch, ...extraArgs, prompt]
-  let cmd, cargs, cwd, env = { ...process.env, ...(o['dsh-home'] ? { DSH_HOME: o['dsh-home'] } : {}) }
+  let cmd, cargs, cwd, env = { ...process.env, ...(o['dsh-home'] ? { DSH_HOME: o['dsh-home'] } : {}), ...(o['compact-agent-instructions'] ? { DSH_AGENTS_HOME: o['dsh-home'] } : {}) }
   if (o['dsh-dir']) {
     // checkout without a global binary: run from the checkout, then chdir into the workdir
     writeFileSync(join(tmpdir(), 'cxb-chdir.mjs'), 'if (process.env.BENCH_CWD) process.chdir(process.env.BENCH_CWD)\n')
@@ -82,6 +84,12 @@ function runDsh({ o, profile, patch, workdir, prompt, timeoutS, logFile, onSpawn
 }
 
 async function run(o) {
+  // --compact-agent-instructions: run with a private DSH_HOME whose AGENTS.md is short (dsh always reads <home>/AGENTS.md and
+  // <agents-home>/AGENTS.md, and the home comes from env only). Profiles are shared via symlink; sessions stay out of the dsh UI.
+  if (o['compact-agent-instructions']) {
+    o['dsh-home'] = join(HERE, 'compact-agent-instructions')
+    if (!existsSync(join(o['dsh-home'], 'profiles'))) symlinkSync(join(homedir(), '.dsh', 'profiles'), join(o['dsh-home'], 'profiles'))
+  }
   const dshHome = o['dsh-home'] ?? join(homedir(), '.dsh')
   const smoke = !!o.smoke
   const target = o.target ?? 'http://127.0.0.1:8086'
@@ -133,7 +141,7 @@ async function run(o) {
     execFileSync('git', ['-c', 'user.name=bench', '-c', 'user.email=b@b', 'add', '-A'], { cwd: workdir })
     execFileSync('git', ['-c', 'user.name=bench', '-c', 'user.email=b@b', 'commit', '-q', '--allow-empty', '-m', 'fixture'], { cwd: workdir })
     const patch = join(workdir, '..', `${id}.patch.yml`)
-    writeFileSync(patch, patchFor(template, { BASE_URL: proxy.url, SERVER_MODEL: o['server-model'] ?? 'qwen4-35b-a3b', WINDOW: job.window, EFFORT: o.effort ?? 'low' }, arm.cognitex, arm.extraYaml))
+    writeFileSync(patch, patchFor(template, { BASE_URL: proxy.url, SERVER_MODEL: o['server-model'] ?? 'qwen4-35b-a3b', WINDOW: job.window, EFFORT: o.effort ?? 'low' }, arm.cognitex, (arm.extraYaml ?? '')))
     process.stdout.write(`[${i + 1}/${list.length}] ${key} ... `)
     proxy.takeLog()   // drop anything from a previous run
     const mon = startSysmon({ port: new URL(target).port })
