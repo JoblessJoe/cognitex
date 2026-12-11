@@ -36,6 +36,9 @@ export const ARMS = {
   'on-80': { profile: 'cxb-on', cognitex: { safePointRatio: 0.8 } },
   // 80% ratio AND an 8k summary reserve: the default 16k reserve made compaction fire at ~50% of a 64k window
   'on-8k': { profile: 'cxb-on', cognitex: { safePointRatio: 0.8, summaryMaxTokens: 8192 } },
+  // stage 1 (docs: Notes/bench-tuning-plan): only the compaction reserve differs
+  'on-sum16k': { profile: 'cxb-on', cognitex: { summaryMaxTokens: 16384 } },
+  'on-sum4k': { profile: 'cxb-on', cognitex: { summaryMaxTokens: 4096 } },
   'on-no-anchor': { profile: 'cxb-on', cognitex: { anchor: false } },
   'on-no-mask': { profile: 'cxb-on', cognitex: { mask: false } },
   'on-no-loopguard': { profile: 'cxb-on', cognitex: { loopGuard: false } },
