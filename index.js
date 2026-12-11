@@ -15,7 +15,7 @@
  * @module dsh-compact-now
  */
 
-import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
@@ -33,7 +33,7 @@ import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
 import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
-import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
+import { DEFAULT_SUMMARY_MAX_TOKENS, scaledSummaryMaxTokens, tunedConfig } from './engine-tune.js'
 import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, supersededReads, toolCallsById, toolNameForCalls, DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
@@ -82,7 +82,7 @@ export const Config = z.object({
   bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
   bashCapPatterns: z.string().volatile().description('Regex for error lines when bashCap is "errors".'),
   maxOutputTokens: off(z.natural().min(1024)).volatile().description('Reply reserve per request. Default 16384; false = leave as is.'),
-  summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Compaction headroom and summary cap. Default 16384; false = leave the engine alone.'),
+  summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Compaction headroom and summary cap. Default ~5% of the window (4096-16384); false = leave the engine alone.'),
   adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).volatile().description('Learn from recall_output which output is safe to hide sooner.'),
   summaryHints: z.union([z.boolean(), z.string()]).volatile().description('Add a short hint telling the summarizer what to keep. false = off.'),
   anchor: off(z.object({
@@ -604,12 +604,13 @@ function body(ctx, config) {
   // compaction-basic's 65,536-token headroom pulls its trigger down to ~33-45%
   // on 128k-class local models. Shrink it (and the summary cap) on the live
   // preset engine before its own pre-step check runs.
-  function tuneEngine(compaction) {
+  function tuneEngine(compaction, window) {
     if (summaryMaxTokens === false || !compaction) return
-    const next = tunedConfig(compaction.config, summaryMaxTokens)
+    const cap = config.summaryMaxTokens ?? scaledSummaryMaxTokens(window)
+    const next = tunedConfig(compaction.config, cap)
     if (next === undefined) return
     compaction.config = next
-    info(`cognitex: compaction headroom and summary cap set to ${summaryMaxTokens} tokens`)
+    info(`cognitex: compaction headroom and summary cap set to ${cap} tokens`)
   }
 
   // --- 2. diagnosis (see headroom.js): only fires when the tune is off ----
@@ -1048,8 +1049,8 @@ function body(ctx, config) {
     let contextWindow
     try {
       compaction = compactionFor(ctx, agent)
-      tuneEngine(compaction)
       contextWindow = ctx.get('sessionProjections')?.stateOf(agent.session, 'contextPressure')?.contextWindow
+      tuneEngine(compaction, contextWindow)
       if (compaction && contextWindow) diagnose(compaction, agent, contextWindow)
     } catch (error) {
       warn(`cognitex: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -1058,6 +1059,13 @@ function body(ctx, config) {
     // Anchor bookkeeping runs first (before any compaction): scaffold on the
     // first step, refresh at a safe boundary, feed the stall tracker.
     const wasBoundary = atSafePoint.has(agent)
+    // Debug trace (set COGNITEX_TRACE=/path/file.jsonl): one line per step with what this plugin sees.
+    if (process.env.COGNITEX_TRACE) {
+      try {
+        const u = usageOf(ctx, agent.session)
+        appendFileSync(process.env.COGNITEX_TRACE, JSON.stringify({ t: Date.now(), step, used: u.usedTokens, pct: u.percentUsed, window: u.contextWindow, estimated: u.estimated, safePoint: wasBoundary, safeRatio, hardRatio }) + '\n')
+      } catch {}
+    }
     try {
       anchorHooks.tick(agent, step, wasBoundary)
     } catch (error) {
@@ -1084,6 +1092,7 @@ function body(ctx, config) {
       maskStale(agent, window ?? contextWindow, true)
       if (!overSafePointRatio(usage(), ratio)) return next()
       if (share) info(`cognitex: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
+      if (process.env.COGNITEX_TRACE) try { appendFileSync(process.env.COGNITEX_TRACE, JSON.stringify({ t: Date.now(), event: 'cognitex-compaction', step, safe, ratio, used: usage().usedTokens }) + '\n') } catch {}
       info(`cognitex: safe-point compaction (${safe ? 'safe point' : share ? 'shared-pool backstop' : 'hard backstop'}, ratio ${ratio})`)
       const result = await compactAgent(ctx, compaction, agent, signal, budget)
       if (result?.compacted) anchorHooks.compacted(agent)

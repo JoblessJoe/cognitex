@@ -13,7 +13,7 @@ import { selectCompactableRange } from './select-range.js'
 import { findStale } from './trim.js'
 import { completedCount, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
-import { tunedConfig } from './engine-tune.js'
+import { tunedConfig, scaledSummaryMaxTokens } from './engine-tune.js'
 import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, MASK_TAG, maskResults, staleToolResults, textChars } from './mask.js'
 import { capReadText, readRange, supersededReads } from './reads.js'
 import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSummaryHints } from './prompt-trim.js'
@@ -335,6 +335,7 @@ async function main() {
     const stock = { headroomTokens: 65_536, maxTokens: 65_536, thresholdRatio: 0.8 }
     assert.deepEqual(tunedConfig(stock, 16_384), { headroomTokens: 16_384, maxTokens: 16_384, thresholdRatio: 0.8 })
     assert.equal(tunedConfig({ headroomTokens: 4096, maxTokens: 8192 }, 16_384), undefined, 'already lower: untouched')
+    assert.deepEqual([65_536, 131_072, 262_144, 1_000_000, undefined].map(scaledSummaryMaxTokens), [4096, 6144, 12_288, 16_384, 16_384], 'headroom scales with the window')
     assert.equal(tunedConfig(tunedConfig(stock, 16_384), 16_384), undefined, 'idempotent')
     assert.equal(tunedConfig(undefined, 16_384), undefined)
   }
