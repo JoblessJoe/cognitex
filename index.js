@@ -34,6 +34,7 @@ import { selectCompactableRange } from './select-range.js'
 import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, scaledSummaryMaxTokens, scaledSummaryCap, tunedConfig } from './engine-tune.js'
+import { installTerseSummarizer } from './terse-summary.js'
 import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, supersededReads, toolCallsById, toolNameForCalls, DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
@@ -85,6 +86,7 @@ export const Config = z.object({
   summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Force compaction headroom AND summary cap to this value. Default (unset): headroom ~5% of the window, summary cap ~12% (both 4096-16384); false = leave the engine alone.'),
   adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).volatile().description('Learn from recall_output which output is safe to hide sooner.'),
   summaryHints: z.union([z.boolean(), z.string()]).volatile().description('Add a short hint telling the summarizer what to keep. false = off.'),
+  terseSummary: z.boolean().volatile().description('Swap the compaction instruction for the terse variant (text-only role line, running tallies, copy-only numbers). Default true; false = core instruction.'),
   anchor: off(z.object({
     enabled: z.boolean(),
     dir: z.string(),
@@ -548,6 +550,15 @@ function body(ctx, config) {
   const summaryHints = parseSummaryHints(config.summaryHints)
   const warn = msg => (ctx.logger?.warn ?? console.warn).call(ctx.logger ?? console, msg)
   const info = msg => (ctx.logger?.info ?? console.log).call(ctx.logger ?? console, msg)
+
+  // --- 0a. terse compaction instruction (see terse-summary.js) -------------
+  // Swap the core COMPACTION_INSTRUCTION (final user message of the summarizer
+  // call) for the terse variant: text-only role line, running tallies, copy-only
+  // numbers. Only the tail message changes, so the summarizer call stays a
+  // prefix-cache hit. Idempotent per llm service; default on.
+  if (config.terseSummary !== false) {
+    if (installTerseSummarizer(ctx)) info('cognitex: terse compaction instruction installed')
+  }
 
   // --- 0b. task anchor (see anchor.js) -------------------------------------
   // The conversation's own compaction checkpoint is written by the weak session
@@ -1058,6 +1069,9 @@ function body(ctx, config) {
       contextWindow = ctx.get('sessionProjections')?.stateOf(agent.session, 'contextPressure')?.contextWindow
       tuneEngine(compaction, contextWindow)
       if (compaction && contextWindow) diagnose(compaction, agent, contextWindow)
+      // Retry the terse-instruction install until the llm service is mounted
+      // (idempotent per service via the WeakSet in terse-summary.js).
+      if (config.terseSummary !== false) installTerseSummarizer(ctx)
     } catch (error) {
       warn(`cognitex: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
     }
