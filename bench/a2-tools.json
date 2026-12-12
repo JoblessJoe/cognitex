@@ -1,0 +1,622 @@
+[
+ {
+  "type": "function",
+  "function": {
+   "name": "read",
+   "description": "Read performs the read operation in the DeepSeek Harness agent loop. Use this tool when the task requires read-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "write",
+   "description": "Write performs the write operation in the DeepSeek Harness agent loop. Use this tool when the task requires write-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "edit",
+   "description": "Edit performs the edit operation in the DeepSeek Harness agent loop. Use this tool when the task requires edit-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "bash",
+   "description": "Bash performs the bash operation in the DeepSeek Harness agent loop. Use this tool when the task requires bash-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "glob",
+   "description": "Glob performs the glob operation in the DeepSeek Harness agent loop. Use this tool when the task requires glob-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "grep",
+   "description": "Grep performs the grep operation in the DeepSeek Harness agent loop. Use this tool when the task requires grep-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_search",
+   "description": "Web_search performs the web_search operation in the DeepSeek Harness agent loop. Use this tool when the task requires web_search-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_fetch",
+   "description": "Web_fetch performs the web_fetch operation in the DeepSeek Harness agent loop. Use this tool when the task requires web_fetch-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "todo_write",
+   "description": "Todo_write performs the todo_write operation in the DeepSeek Harness agent loop. Use this tool when the task requires todo_write-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "todo_read",
+   "description": "Todo_read performs the todo_read operation in the DeepSeek Harness agent loop. Use this tool when the task requires todo_read-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "subagent",
+   "description": "Subagent performs the subagent operation in the DeepSeek Harness agent loop. Use this tool when the task requires subagent-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "subagent_fork",
+   "description": "Subagent_fork performs the subagent_fork operation in the DeepSeek Harness agent loop. Use this tool when the task requires subagent_fork-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "schedule_create",
+   "description": "Schedule_create performs the schedule_create operation in the DeepSeek Harness agent loop. Use this tool when the task requires schedule_create-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "schedule_edit",
+   "description": "Schedule_edit performs the schedule_edit operation in the DeepSeek Harness agent loop. Use this tool when the task requires schedule_edit-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "present",
+   "description": "Present performs the present operation in the DeepSeek Harness agent loop. Use this tool when the task requires present-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "recall_output",
+   "description": "Recall_output performs the recall_output operation in the DeepSeek Harness agent loop. Use this tool when the task requires recall_output-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "curate",
+   "description": "Curate performs the curate operation in the DeepSeek Harness agent loop. Use this tool when the task requires curate-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "compact_now",
+   "description": "Compact_now performs the compact_now operation in the DeepSeek Harness agent loop. Use this tool when the task requires compact_now-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "context_status",
+   "description": "Context_status performs the context_status operation in the DeepSeek Harness agent loop. Use this tool when the task requires context_status-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "ask_user_question",
+   "description": "Ask_user_question performs the ask_user_question operation in the DeepSeek Harness agent loop. Use this tool when the task requires ask_user_question-related work; prefer dedicated tools when available. Arguments must match the schema exactly; the server validates and rejects malformed calls.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Filesystem path relative to the working directory."
+     },
+     "content": {
+      "type": "string",
+      "description": "Payload content for the operation."
+     },
+     "options": {
+      "type": "object",
+      "description": "Optional modifier object with nested fields controlling behavior."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Maximum number of results to return."
+     }
+    },
+    "required": [
+     "path"
+    ]
+   }
+  }
+ }
+]
