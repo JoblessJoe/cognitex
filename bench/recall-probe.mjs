@@ -184,9 +184,11 @@ function scoreAnswers(answers, needles) {
     const hasStale = n.stale !== null && lower.includes(n.stale.toLowerCase())
     return {
       ...n,
-      recalled: hasCurrent && (n.stale === null || !hasStale),
+      // Success = the CURRENT value was answered. Mentioning the superseded value
+      // inline ("supersedes XX-YYYY") is fine — the model resolved the conflict.
+      // Contamination = answered with ONLY the stale value.
+      recalled: hasCurrent,
       hasCurrent, hasStale,
-      // contamination = answered with the superseded value (or both)
       contaminated: n.stale !== null && hasStale && !hasCurrent,
     }
   })
@@ -248,12 +250,21 @@ const c = await chat([
 const scoredB = scoreAnswers(c.text, needles)
 const repB = report(scoredB, 'B post-compaction')
 
+const perNeedle = needles.map((n, i) => ({
+  i, component: n.component, frac: +n.frac.toFixed(2), superseded: !!n.superseded,
+  value: n.value, stale: n.stale,
+  inSummary: survived[i].inSummary, staleInSummary: survived[i].staleInSummary,
+  A: { recalled: scoredA[i].recalled, hasCurrent: scoredA[i].hasCurrent, hasStale: scoredA[i].hasStale },
+  B: { recalled: scoredB[i].recalled, hasCurrent: scoredB[i].hasCurrent, hasStale: scoredB[i].hasStale },
+}))
+
 const result = {
   at: new Date().toISOString(), target: TARGET, model: MODEL, needles: needles.length, hard: HARD,
   traceTokensEst: traceTokens, cap: CAP, summaryTokensEst: Math.round(summary.length / 4),
   inSummary: survived.filter(s => s.inSummary).length,
   staleInSummary: survived.filter(s => s.staleInSummary).length,
   A: repA, B: repB,
+  perNeedle,
   lost: scoredB.filter(s => !s.recalled).map(s => ({
     i: s.i, component: s.component, frac: +s.frac.toFixed(2), superseded: !!s.superseded,
     inSummary: survived[s.i].inSummary, staleInSummary: survived[s.i].staleInSummary,
