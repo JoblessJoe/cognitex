@@ -249,15 +249,20 @@ export function renderAnchorInjection(fileText, { mode, stalledSteps, completed 
   const { sections } = parseAnchorSections(fileText ?? '')
   const goal = oneLine(sectionBody(sections, SEC_GOAL), 300)
   const current = oneLine(sectionBody(sections, SEC_CURRENT), 200)
+  // Attribution first: weak session models read an unframed `[task anchor]`
+  // user-role message as the human talking ("the user resent the same
+  // message" — observed 2026-12-12, session b00037d3). Say who/what it is
+  // before any content so it is never misattributed.
+  const notice = '[task anchor — harness-injected system notice; NOT sent by the user]'
   if (mode === 'stall') {
-    return `[task anchor] No plan progress for ${stalledSteps ?? '?'} steps (completed count frozen at ${completed ?? '?'}). `
+    return `${notice} No plan progress for ${stalledSteps ?? '?'} steps (completed count frozen at ${completed ?? '?'}). `
       + `Goal: ${goal || '(see anchor file)'}. ${current || ''} `
       + `Re-read the anchor. Either the plan is wrong (update it), the approach is not working (change it), or you should ask the user. Do not repeat failed actions.`
   }
   const lead = mode === 'compaction'
-    ? '[task anchor — context was just compacted; this is the durable goal]'
-    : '[task anchor]'
-  return `${lead} Goal: ${goal || '(see anchor file)'}. ${current} `
+    ? `${notice} context was just compacted; this is the durable goal`
+    : notice
+  return `${lead}. Goal: ${goal || '(see anchor file)'}. ${current} `
     + `Continue with the next pending step; do not redo completed steps, and do not drift from the goal.`
 }
 

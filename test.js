@@ -1109,6 +1109,12 @@ main().catch((error) => {
     assert.ok(stall.includes('Do not repeat failed actions'), 'stall injection warns')
     for (const text of [comp, per, stall]) assert.ok(text.length < 800, `injection stays short (${text.length})`)
     assert.ok(renderAnchorInjection(null, { mode: 'periodic' }).includes('(see anchor file)'), 'missing file degrades gracefully')
+    // Attribution: every mode must say the notice is harness-injected, not the
+    // user — otherwise weak models misread it as "the user resent the message".
+    for (const [mode, text] of [['compaction', comp], ['periodic', per], ['stall', stall]]) {
+      assert.ok(text.startsWith('[task anchor — harness-injected system notice; NOT sent by the user]'), `${mode} injection opens with the system-notice framing`)
+      assert.ok(text.includes('NOT sent by the user'), `${mode} injection attributes itself`)
+    }
   }
 
   // createStallTracker: trips after N frozen steps, resets on progress.
