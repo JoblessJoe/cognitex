@@ -21,6 +21,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { TERSE_COMPACTION_INSTRUCTION } from '../terse-summary.js'
 
 const args = process.argv.slice(2)
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt }
@@ -31,6 +32,7 @@ const FILLER_TOKENS = Number(opt('filler-tokens', 45_000))
 const CAP = Number(opt('cap', 7168)) // 64k-window summary cap (engine-tune.js scaledSummaryCap)
 const OUT = opt('out', new URL('./results/recall-probe', import.meta.url).pathname)
 const HARD = args.includes('--hard')
+const TERSE = args.includes('--terse')
 
 // --- verbatim from compaction-basic/src/summarizer.ts (COMPACTION_INSTRUCTION) ---
 const SUMMARY_OPEN_TAG = '<compacted-summary>'
@@ -224,8 +226,9 @@ const scoredA = scoreAnswers(a.text, needles)
 const repA = report(scoredA, 'A full-trace')
 
 // B. compaction call (real instruction), then recall from summary + tail
-console.log('phase B: compaction summary...')
-const b = await chat([...messages, { role: 'user', content: COMPACTION_INSTRUCTION }], CAP)
+const instruction = TERSE ? TERSE_COMPACTION_INSTRUCTION : COMPACTION_INSTRUCTION
+console.log(`phase B: compaction summary (${TERSE ? 'terse' : 'core'} instruction)...`)
+const b = await chat([...messages, { role: 'user', content: instruction }], CAP)
 const summary = b.text
 writeFileSync(join(OUT, 'summary.md'), summary)
 console.log(`summary: ${summary.length} chars (~${Math.round(summary.length / 4)} tokens), finish=${b.finish}`)
@@ -259,7 +262,7 @@ const perNeedle = needles.map((n, i) => ({
 }))
 
 const result = {
-  at: new Date().toISOString(), target: TARGET, model: MODEL, needles: needles.length, hard: HARD,
+  at: new Date().toISOString(), target: TARGET, model: MODEL, needles: needles.length, hard: HARD, terse: TERSE,
   traceTokensEst: traceTokens, cap: CAP, summaryTokensEst: Math.round(summary.length / 4),
   inSummary: survived.filter(s => s.inSummary).length,
   staleInSummary: survived.filter(s => s.staleInSummary).length,

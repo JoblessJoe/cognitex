@@ -23,6 +23,7 @@ import { snapshot } from './index.js'
 import { nextNudge } from './nudge.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
 import { compactionAnchorText, bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
+import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCTION, CORE_INSTRUCTION_MARKER } from './terse-summary.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -1290,3 +1291,46 @@ assert.ok(DEFAULT_SUMMARY_HINTS.includes('[task anchor]'))
   assert.ok(!compactionAnchorText(file, []).includes('recall_output'))
 }
 console.log('anchor research-gap tests ok')
+
+// terse compaction instruction: swap only touches a compaction call whose final
+// user message is the core instruction; the terse text keeps the 8 sections +
+// the three proposal edits.
+{
+  const coreMsg = { role: 'user', content: [{ type: 'text', text: CORE_INSTRUCTION_MARKER + ' rest of core instruction' }] }
+  const compactionOpts = { purpose: 'compaction', messages: [{ role: 'system', content: 'sys' }, coreMsg] }
+  const swapped = swapTerseInstruction(compactionOpts)
+  assert.notEqual(swapped, compactionOpts, 'returns a new object')
+  assert.equal(compactionOpts.messages[1].content[0].text.startsWith(CORE_INSTRUCTION_MARKER), true, 'original untouched')
+  const last = swapped.messages[swapped.messages.length - 1]
+  assert.equal(last.content[0].text, TERSE_COMPACTION_INSTRUCTION, 'final user message replaced')
+  assert.equal(swapped.messages.length, 2, 'message count unchanged (cache prefix intact)')
+  assert.equal(swapped.messages[0].content, 'sys', 'leading messages untouched')
+  // the three proposal edits are present
+  assert.ok(TERSE_COMPACTION_INSTRUCTION.includes('Output TEXT ONLY: never call a tool'), 'edit 1: text-only role line')
+  assert.ok(TERSE_COMPACTION_INSTRUCTION.includes('running tallies that must survive'), 'edit 2: tallies')
+  assert.ok(TERSE_COMPACTION_INSTRUCTION.includes('COPY-ONLY'), 'edit 3: copy-only numbers')
+  // all 8 sections still present
+  for (const s of ['## Primary Request and Intent', '## Key Technical Concepts', '## Files and Code', '## Errors and Fixes', '## Pending Jobs', '## Current Work', '## Next Step', '## Critical Context']) {
+    assert.ok(TERSE_COMPACTION_INSTRUCTION.includes(s), `section kept: ${s}`)
+  }
+  // non-matching requests pass through untouched
+  const chatOpts = { purpose: 'chat', messages: [coreMsg] }
+  assert.equal(swapTerseInstruction(chatOpts), chatOpts, 'non-compaction purpose untouched')
+  const otherUser = { purpose: 'compaction', messages: [{ role: 'user', content: 'hello' }] }
+  assert.equal(swapTerseInstruction(otherUser), otherUser, 'compaction without core instruction untouched')
+  const strContent = { purpose: 'compaction', messages: [{ role: 'user', content: CORE_INSTRUCTION_MARKER }] }
+  assert.equal(swapTerseInstruction(strContent).messages[0].content, TERSE_COMPACTION_INSTRUCTION, 'string content replaced')
+  console.log('terse-summary swap ok')
+}
+// installTerseSummarizer wraps ctx.llm.stream once and routes compaction calls through the swap
+{
+  const seen = []
+  const llm = { stream(opts) { seen.push(opts); return (async function* () {})() } }
+  const ctx = { get: name => (name === 'llm' ? llm : undefined) }
+  assert.equal(installTerseSummarizer(ctx), true, 'first install wraps')
+  assert.equal(installTerseSummarizer(ctx), false, 'second install is a no-op')
+  const coreOpts = { purpose: 'compaction', messages: [{ role: 'user', content: [{ type: 'text', text: CORE_INSTRUCTION_MARKER }] }] }
+  for await (const _ of llm.stream(coreOpts)) { /* drain */ }
+  assert.equal(seen[0].messages[0].content[0].text, TERSE_COMPACTION_INSTRUCTION, 'stream call sees the terse instruction')
+  console.log('terse-summary install ok')
+}
