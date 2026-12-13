@@ -3,6 +3,8 @@
 // config. The proxy rewrites those fields so one server can be benchmarked at 60k, 128k, 250k...
 // The model itself is untouched: only dsh's budgeting (compaction triggers) changes.
 import http from 'node:http'
+import { mkdirSync, writeFileSync } from 'node:fs'
+let dumpN = 0
 
 const KEYS = new Set(['n_ctx', 'context_length', 'max_context_length', 'max_model_len', 'context', 'contextWindow', 'n_ctx_slot'])
 
@@ -47,7 +49,9 @@ export function startProxy(target, window) {
       })
     })
     up.on('error', e => { res.writeHead(502); res.end(String(e)) })
-    req.pipe(up)
+    if (chat && process.env.CX_BODYDUMP) {
+      const cs = []; req.on('data', c => cs.push(c)); req.on('end', () => { mkdirSync(process.env.CX_BODYDUMP, { recursive: true }); writeFileSync(`${process.env.CX_BODYDUMP}/${String(dumpN++).padStart(4, '0')}.json`, Buffer.concat(cs)); up.end(Buffer.concat(cs)) })
+    } else req.pipe(up)
   })
   return new Promise(ok => server.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close(), takeLog: () => { const l = log; log = []; return l } })))
 }
