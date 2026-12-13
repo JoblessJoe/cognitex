@@ -7,6 +7,10 @@ bench/tasks/chainswe/chains.json
 bench/tasks/chainswe/validated.json
 bench/vendor-chainswe/
 bench/vendor-project/
+bench/vendor-polyglot/
+bench/*.start
+bench/.stopped-containers
+handoff/
 BUGS.md
 cc_cache_gist.md
 .claude/
