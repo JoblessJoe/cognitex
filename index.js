@@ -313,8 +313,12 @@ function body(ctx, config) {
     kind: 'exact',
     path: '/cognitex/window',
     handler: async (req, res) => {
-      // Same login check as dsh's own routes; no connection service = refuse.
-      const rejection = ctx.get('connection')?.requestRejection?.(req) ?? (ctx.get('connection') ? undefined : 403)
+      // Same login check as dsh's own routes. Fail CLOSED: no connection
+      // service, or one without a requestRejection method (older dsh), means
+      // 403 — the old `?.() ?? (conn ? undefined : 403)` let a service that
+      // exists but lacks the method through unauthenticated.
+      const conn = ctx.get('connection')
+      const rejection = typeof conn?.requestRejection === 'function' ? conn.requestRejection(req) : 403
       if (rejection) {
         res.writeHead(rejection)
         res.end()
