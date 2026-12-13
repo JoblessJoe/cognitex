@@ -52,7 +52,7 @@ export function capReadText(text, maxChars) {
   }
   if (lastNumber === undefined) return undefined
   const firstNumber = Number(/^(\d+): /.exec(kept[0])[1])
-  return `${kept.join('\n')}\n\n(Output capped by smart-compaction to save context. Showing lines `
+  return `${kept.join('\n')}\n\n(Output capped by cognitex to save context. Showing lines `
     + `${firstNumber}-${lastNumber}. Use offset=${lastNumber + 1} to continue.)`
 }
 
@@ -197,7 +197,7 @@ function headTailCap(text, maxChars, fullPath) {
   if (head.lastIndexOf('\n') > headSize / 2) head = head.slice(0, head.lastIndexOf('\n'))
   if (tail.indexOf('\n') !== -1 && tail.indexOf('\n') < tailSize / 2) tail = tail.slice(tail.indexOf('\n') + 1)
   const dropped = text.length - head.length - tail.length
-  return `${head}\n\n[… smart-compaction cut ${dropped} chars from the middle of this output. `
+  return `${head}\n\n[… cognitex cut ${dropped} chars from the middle of this output. `
     + `${fullLogMarker(fullPath, text.length)}]\n\n${tail}`
 }
 
@@ -218,7 +218,7 @@ function errorsCap(text, fullPath, { patterns = BASH_ERROR_LINE_PATTERN, tailLin
   const kept = lines.filter((_line, i) => keep.has(i))
   const droppedLines = lines.length - kept.length
   if (droppedLines === 0) return undefined // nothing to cut
-  return `[… smart-compaction kept ${kept.length} of ${lines.length} lines (error lines + last ${tailLines}). `
+  return `[… cognitex kept ${kept.length} of ${lines.length} lines (error lines + last ${tailLines}). `
     + `${fullLogMarker(fullPath, text.length)}]\n\n${kept.join('\n')}`
 }
 

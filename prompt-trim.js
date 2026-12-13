@@ -24,7 +24,7 @@ export function trimAssembly(assembly, options) {
     if (!max || entry.text.length <= max) return entry
     return {
       ...entry,
-      text: `${entry.text.slice(0, max).trimEnd()}\n[smart-compaction: ${kind} "${entry.name}" cut here to save `
+      text: `${entry.text.slice(0, max).trimEnd()}\n[cognitex: ${kind} "${entry.name}" cut here to save `
         + `context; ${(entry.text.length - max).toLocaleString('en-US')} more characters not shown.]`,
     }
   }
@@ -52,7 +52,7 @@ export function describeAssembly(assembly) {
  * summarize…") so it does not affect normal work, and it is appended AFTER
  * `trimAssembly` runs, so no `prompt.trim` config can cut it.
  */
-export const SUMMARY_HINTS_SECTION_NAME = 'smart-compaction: compaction guidance'
+export const SUMMARY_HINTS_SECTION_NAME = 'cognitex: compaction guidance'
 
 /**
  * Default guidance text. Keeps derived, non-re-observable state; drops

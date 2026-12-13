@@ -558,6 +558,10 @@ function body(ctx, config) {
   // prefix-cache hit. Idempotent per llm service; default on.
   if (config.terseSummary !== false) {
     if (installTerseSummarizer(ctx)) info('cognitex: terse compaction instruction installed')
+  } else {
+    // A live settings change can turn terse off; the wrapper (installed once
+    // per llm service) stays but must pass through until the next install.
+    installTerseSummarizer(ctx, false)
   }
 
   // --- 0b. task anchor (see anchor.js) -------------------------------------
@@ -774,8 +778,9 @@ function body(ctx, config) {
       try {
         let cap = maxOutputTokens
         if (proposed.maxTokens === undefined) {
-          const info = await ctx.get('llm')?.resolveModelInfo?.(proposed.provider, proposed.model, payload.signal)
-          if (typeof info?.defaultMaxTokens === 'number') cap = Math.min(cap, info.defaultMaxTokens)
+          // `modelInfo`, not `info`: the outer `info` is this plugin's logger.
+          const modelInfo = await ctx.get('llm')?.resolveModelInfo?.(proposed.provider, proposed.model, payload.signal)
+          if (typeof modelInfo?.defaultMaxTokens === 'number') cap = Math.min(cap, modelInfo.defaultMaxTokens)
         } else {
           cap = Math.min(cap, proposed.maxTokens)
         }
@@ -1010,6 +1015,21 @@ function body(ctx, config) {
       const st = anchorState.get(agent)
       if (st) st.compactedFlag = true
     }
+
+    // Structural compaction detection: core appends a `compaction/end` event
+    // to the session for EVERY compaction (our own safe-point ones, compact_now,
+    // and core's emergency trigger alike). The >15-point usage-drop heuristic
+    // in anchorInjection misses a compaction that frees less than 15 points
+    // (small summary, big retained tail); this flag closes that gap. Failed
+    // compactions carry `data.error` and rewrote nothing, so they are ignored.
+    ctx.on('session/event', (session, event) => {
+      try {
+        if (event?.type !== 'compaction/end' || event.data?.error) return
+        const agent = chats.get(session.id)?.ref.deref()
+        const st = agent && anchorState.get(agent)
+        if (st) st.compactedFlag = true
+      } catch { /* never break the event loop */ }
+    }, { global: true })
   }
 
   // --- 7c. loop guard (see loop-guard.js) ----------------------------------
@@ -1070,8 +1090,9 @@ function body(ctx, config) {
       tuneEngine(compaction, contextWindow)
       if (compaction && contextWindow) diagnose(compaction, agent, contextWindow)
       // Retry the terse-instruction install until the llm service is mounted
-      // (idempotent per service via the WeakSet in terse-summary.js).
-      if (config.terseSummary !== false) installTerseSummarizer(ctx)
+      // (idempotent per service via the WeakMap in terse-summary.js; carries
+      // the live enabled flag so a `terseSummary: false` remount sticks).
+      installTerseSummarizer(ctx, config.terseSummary !== false)
     } catch (error) {
       warn(`cognitex: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
     }
