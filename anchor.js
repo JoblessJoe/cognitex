@@ -60,6 +60,16 @@ const SYNTHETIC_SOURCES = new Set([
 const CHECKPOINT_MARKER = 'This is an automatically generated checkpoint'
 
 /**
+ * The structural source kind dsh puts on a concrete compaction checkpoint
+ * (`@deepseek-ai/dsh-compaction`'s `compact-checkpoint` marker). Checked
+ * BEFORE the text framing, which a prompt rewording could change.
+ */
+const CHECKPOINT_SOURCE_KIND = 'compact-checkpoint'
+
+/** The source kind dsh puts on a real human prompt (sdk/server.ts). */
+const HUMAN_SOURCE_KIND = 'user'
+
+/**
  * The anchor file path for a session id.
  * @param {string} dir anchor directory (e.g. ~/.dsh/anchors)
  * @param {string} sessionId
@@ -72,13 +82,23 @@ export function anchorPath(dir, sessionId) {
 
 /**
  * The first human user message's text on the session surface — the goal.
- * Skips harness-injected baselines (agent-instructions, nudges); falls back to
- * the first user/message if everything looks synthetic.
+ * Resolution order:
+ *   1. a message whose source kind is `user` (what current dsh puts on human
+ *      prompts) — an allowlist, strictly safer than a denylist of every
+ *      synthetic kind other plugins might add;
+ *   2. otherwise the first message that is not a known synthetic baseline
+ *      (sessions from older dsh, which did not tag sources);
+ *   3. otherwise the first synthetic message (last resort, old behaviour).
+ * Compaction checkpoints are skipped structurally (source kind) and by text
+ * framing, and are never the goal — not even as the last resort.
  * @param {{ surface: { nodes: Iterable<number> }, eventAt: (s:number)=>any, deriveEventMessage: (e:any)=>any }} session
  * @returns {string | null}
  */
 export function firstUserText(session) {
+  /** @type {string | null} */
   let fallback = null
+  /** @type {string | null} */
+  let firstNonSynthetic = null
   for (const seq of session.surface.nodes) {
     const event = session.eventAt(seq)
     if (event?.type !== 'user/message') continue
@@ -88,14 +108,19 @@ export function firstUserText(session) {
       .filter(b => b?.type === 'text' && typeof b.text === 'string')
       .map(b => b.text).join('\n').trim()
     if (!text) continue
-    // Compaction checkpoints are never the goal, even as a fallback.
-    if (text.startsWith(CHECKPOINT_MARKER)) continue
     const kind = message.source?.kind
+    // Compaction checkpoints are never the goal, even as a fallback.
+    if (kind === CHECKPOINT_SOURCE_KIND || text.startsWith(CHECKPOINT_MARKER)) continue
+    // Allowlist: an explicitly human message is the goal, full stop.
+    if (kind === HUMAN_SOURCE_KIND) return text
     const synthetic = (kind !== undefined && SYNTHETIC_SOURCES.has(kind)) || message.source?.baseline === true
-    if (!synthetic) return text
-    if (fallback === null) fallback = text
+    if (synthetic) {
+      if (fallback === null) fallback = text
+      continue
+    }
+    if (firstNonSynthetic === null) firstNonSynthetic = text
   }
-  return fallback
+  return firstNonSynthetic ?? fallback
 }
 
 /**

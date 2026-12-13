@@ -135,7 +135,7 @@ export function createLoopGuard(opts = {}) {
       const altLen = alternatingTailLen(recent.map(r => r.near))
 
       if (strikes >= cfg.denyOn) {
-        return { action: 'deny', reason: denyReason(name, detector, altLen), detector }
+        return { action: 'deny', reason: denyReason(name, detector, altLen, cfg.alternationMin), detector }
       }
       // Alternation is its own warn rung (shape-based, not strike-based) and
       // never denies — see header. Checked before the generic strike warn so a
@@ -167,9 +167,13 @@ export function createLoopGuard(opts = {}) {
   }
 }
 
-function denyReason(name, detector, altLen = 0) {
+function denyReason(name, detector, altLen = 0, alternationMin = 6) {
   const what = detector === 'near' ? 'near-identical' : detector === 'exact' ? 'identical' : 'repeated'
-  const alt = altLen >= 6 ? ` Your last ${altLen} calls have also been cycling between two actions.` : ''
+  // Mention the alternation whenever the run is long enough to have tripped
+  // the alternation detector, not only at 6+ — a 4-5 long A-B-A-B that hits
+  // the strike deny is exactly when the model needs the "you are cycling"
+  // steer (BUGS.md 2026-12-10 nit).
+  const alt = altLen >= alternationMin ? ` Your last ${altLen} calls have also been cycling between two actions.` : ''
   return `loop-guard: this ${what} ${name} call has already run several times this turn — its output is `
     + 'already in your context above. NOT executed. Use that output, or take a DIFFERENT action. If you '
     + 'truly need fresh output (e.g. polling a log), change the command materially (different flags, a '

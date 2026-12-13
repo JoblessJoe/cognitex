@@ -87,16 +87,26 @@ export function swapTerseInstruction(options) {
 
 /**
  * Install the swap on `ctx.llm.stream` once per llm service. Idempotent.
+ * Re-installing (a volatile settings remount calls this again) does NOT
+ * double-wrap; it only updates the enabled flag, so `terseSummary: false`
+ * takes effect on a live settings change without a restart.
  * @param {import('@deepseek-ai/cordis').Context} ctx
- * @returns {boolean} true when the wrapper was installed.
+ * @param {boolean} [enabled] - false keeps the wrapper but passes through.
+ * @returns {boolean} true when the wrapper was newly installed.
  */
-const installed = new WeakSet()
-export function installTerseSummarizer(ctx) {
+/** @type {WeakMap<object, { enabled: boolean }>} llm service -> live switch */
+const installed = new WeakMap()
+export function installTerseSummarizer(ctx, enabled = true) {
   const llm = ctx.get?.('llm') ?? ctx.llm
   if (llm === null || typeof llm !== 'object' || typeof llm.stream !== 'function') return false
-  if (installed.has(llm)) return false
-  installed.add(llm)
+  const existing = installed.get(llm)
+  if (existing) {
+    existing.enabled = enabled
+    return false
+  }
+  const state = { enabled }
+  installed.set(llm, state)
   const original = llm.stream.bind(llm)
-  llm.stream = options => original(swapTerseInstruction(options))
+  llm.stream = options => original(state.enabled ? swapTerseInstruction(options) : options)
   return true
 }

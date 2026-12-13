@@ -5,7 +5,7 @@
 //   node test.js
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, utimesSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { summarizeContextUsage } from './context-status.js'
@@ -1339,4 +1339,86 @@ console.log('anchor research-gap tests ok')
   for await (const _ of llm.stream(coreOpts)) { /* drain */ }
   assert.equal(seen[0].messages[0].content[0].text, TERSE_COMPACTION_INSTRUCTION, 'stream call sees the terse instruction')
   console.log('terse-summary install ok')
+}
+
+// packaging: every locally-imported module must be listed in package.json
+// files[] — the npm tarball has to be loadable. anchor.js / loop-guard.js /
+// terse-summary.js were once missing from files[] (index.js imports them):
+// a published package that throws ERR_MODULE_NOT_FOUND on first import.
+{
+  const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+  const shipped = new Set(pkg.files)
+  const seen = new Set()
+  const missing = []
+  const walk = file => {
+    if (seen.has(file)) return
+    seen.add(file)
+    const src = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8')
+    for (const m of src.matchAll(/from\s+'(\.\/[^']+)'/g)) {
+      const dep = m[1].slice(2)
+      if (!shipped.has(dep)) missing.push(`${dep} (imported by ${file})`)
+      walk(dep)
+    }
+  }
+  walk('index.js')
+  walk('client.js')
+  assert.deepEqual(missing, [], `files[] must cover the import closure: ${missing.join(', ')}`)
+  console.log('packaging: import closure covered by files[] ok')
+}
+
+// anchor: a checkpoint is recognized structurally (source kind), not only by
+// its text framing; and an explicitly human `user` source wins the allowlist.
+{
+  const { firstUserText } = await import('./anchor.js')
+  const um = (text, source) => ({
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text }], ...(source ? { source } : {}) } },
+  })
+  const mk = msgs => ({ surface: { nodes: msgs.map((_, i) => i) }, eventAt: s => msgs[s], deriveEventMessage: e => e.data.message })
+  const ckpt = um('condensed span from earlier', { kind: 'compact-checkpoint', compactionId: 'c1' })
+  assert.equal(firstUserText(mk([ckpt, um('the real goal')])), 'the real goal', 'compact-checkpoint kind skipped structurally (no text framing)')
+  assert.equal(firstUserText(mk([ckpt])), null, 'checkpoint-only session -> null, never the goal')
+  const mixed = mk([um('unlabeled first', {}), um('explicitly human', { kind: 'user' })])
+  assert.equal(firstUserText(mixed), 'explicitly human', 'user-kind allowlist beats an earlier unlabeled message')
+  const syntheticThenHuman = mk([um('noise', { kind: 'time-context' }), um('the goal', { kind: 'user' })])
+  assert.equal(firstUserText(syntheticThenHuman), 'the goal', 'user-kind beats synthetic baselines')
+  console.log('anchor checkpoint-kind + user-allowlist ok')
+}
+
+// terse-summary: re-installing with enabled=false keeps the wrapper but stops
+// the swap (a live `terseSummary: false` settings change takes effect without
+// a restart); re-enabling applies it again. Never double-wrapped.
+{
+  const seen = []
+  const llm = { stream(opts) { seen.push(opts); return (async function* () {})() } }
+  const ctx = { get: name => (name === 'llm' ? llm : undefined) }
+  assert.equal(installTerseSummarizer(ctx), true, 'first install wraps')
+  assert.equal(installTerseSummarizer(ctx, false), false, 're-install updates the flag, does not double-wrap')
+  const coreOpts = { purpose: 'compaction', messages: [{ role: 'user', content: [{ type: 'text', text: CORE_INSTRUCTION_MARKER }] }] }
+  for await (const _ of llm.stream(coreOpts)) { /* drain */ }
+  assert.equal(seen[0].messages[0].content[0].text, CORE_INSTRUCTION_MARKER, 'disabled: core instruction passes through')
+  assert.equal(installTerseSummarizer(ctx, true), false, 're-enable updates the flag')
+  for await (const _ of llm.stream(coreOpts)) { /* drain */ }
+  assert.equal(seen[1].messages[0].content[0].text, TERSE_COMPACTION_INSTRUCTION, 're-enabled: swap applies again')
+  console.log('terse-summary enable-flag ok')
+}
+
+// loop-guard: the deny message mentions the A-B-A-B run as soon as it is
+// alternationMin long, not only at 6+ (a 4-5 run hitting the strike deny is
+// exactly when the model needs the "you are cycling" steer).
+{
+  const { createLoopGuard } = await import('./loop-guard.js')
+  const g = createLoopGuard()
+  let res
+  for (const call of [['grep', { pattern: 'alpha' }], ['grep', { pattern: 'beta' }], ['grep', { pattern: 'alpha' }], ['grep', { pattern: 'beta' }], ['grep', { pattern: 'alpha' }]]) {
+    res = g.observe(call[0], call[1])
+  }
+  assert.equal(res.action, 'deny', 'fifth call denied (alpha ran 3x)')
+  assert.ok(res.reason.includes('cycling between two actions'), 'deny mentions the 5-long alternation')
+  const g2 = createLoopGuard()
+  let res2
+  for (let i = 0; i < 3; i += 1) res2 = g2.observe('bash', { command: 'ls' })
+  assert.equal(res2.action, 'deny', 'exact repeat denied')
+  assert.ok(!res2.reason.includes('cycling'), 'no alternation mention for exact repeats')
+  console.log('loop-guard alternation deny ok')
 }
