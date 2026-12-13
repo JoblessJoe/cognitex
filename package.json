@@ -1,6 +1,6 @@
 {
   "name": "cognitex",
-  "version": "0.6.26",
+  "version": "0.6.28",
   "description": "Context engineering for local LLMs: a durable goal anchor, loop guard, safe-point compaction, and output masking so small models stay on track over long agentic tasks.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/cognitex",
@@ -46,8 +46,8 @@
   },
   "dshhub": {
     "schemaVersion": 1,
-    "displayName": "Smart Compaction",
-    "summary": "Keeps your AI chat from filling up. The model compacts its memory after a finished job, with automatic backups and settings.",
+    "displayName": "Cognitex",
+    "summary": "Keeps long agent sessions on track: a durable goal anchor, loop detection, safe-point compaction, and recallable hiding of stale tool output — built for local models with small context windows.",
     "categories": [
       "Sessions & Messages",
       "Tools & Capabilities"
@@ -72,7 +72,10 @@
   },
   "files": [
     "index.js",
+    "anchor.js",
     "compact.js",
+    "loop-guard.js",
+    "terse-summary.js",
     "select-range.js",
     "context-status.js",
     "safe-point.js",
