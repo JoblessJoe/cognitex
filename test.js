@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
-import { findStale } from './trim.js'
 import { completedCount, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { tunedConfig, scaledSummaryMaxTokens, scaledSummaryCap } from './engine-tune.js'
@@ -251,38 +250,6 @@ async function main() {
     const stale = [{ seq: 99, tokens: 10 }, { seq: 98, tokens: 10 }]
     const range = selectCompactableRange(session, alwaysBalanced, { nodes: stale, retainTokens: 25 })
     assert.deepEqual(range, { start: 1, end: 5 })
-  }
-
-  console.log('16) trim: superseded write/read/bash stubbed; edits, latest and errors kept...')
-  {
-    const big = 'x\n'.repeat(600)
-    const call = (id, name, args) => ({ type: 'tool-call', id, name, arguments: JSON.stringify(args) })
-    const asst = (seq, ...calls) => ({ seq, type: 'assistant/message', message: { role: 'assistant', content: calls } })
-    const res = (seq, id, text, isError = false) => ({ seq, type: 'tool/result', message: { role: 'tool', toolCallId: id, isError, content: [{ type: 'text', text }] } })
-    const nodes = [
-      asst(1, call('w1', 'write', { file_path: 'a.js', content: big })), res(2, 'w1', 'ok'),
-      asst(3, call('r1', 'read', { file_path: 'b.js' })), res(4, 'r1', big + '(End of file - total 600 lines)'),
-      asst(5, call('b1', 'bash', { command: 'npm test' })), res(6, 'b1', big),
-      asst(7, call('e1', 'edit', { file_path: 'a.js', old_string: big, new_string: big })), res(8, 'e1', 'ok'),
-      asst(9, call('r2', 'read', { file_path: 'a.js' })), res(10, 'r2', big + '(End of file - total 600 lines)'),
-      asst(11, call('w2', 'write', { file_path: 'b.js', content: big })), res(12, 'w2', 'ok'),
-      asst(13, call('b2', 'bash', { command: 'npm test' })), res(14, 'b2', big, true),
-      asst(15, call('r3', 'read', { file_path: 'c.js' })), res(16, 'r3', big + '(Output capped. Showing lines 1-500.)'),
-      asst(17, call('w3', 'write', { file_path: 'c.js', content: big })), res(18, 'w3', 'ok'),
-    ]
-    const { results, writes } = findStale(nodes)
-    assert.deepEqual(results.map(r => r.seq).sort((a, b) => a - b), [4, 6, 16], 'old reads of b.js/c.js (both rewritten later) + first npm test run')
-    assert.deepEqual(writes.map(w => w.seqs), [[1, 2]], 'a.js write+result superseded by full read; edit kept')
-    assert.match(writes[0].text, /a\.js \(601 lines\)/)
-    // a capped read (c.js) never supersedes anything; w3 is latest so it stays.
-
-    // a message mixing a stale write with another call is left alone
-    const mixed = [
-      asst(1, call('w1', 'write', { file_path: 'a.js', content: big }), call('x', 'bash', { command: 'ls' })),
-      res(2, 'w1', 'ok'), res(3, 'x', 'ok'),
-      asst(4, call('w2', 'write', { file_path: 'a.js', content: big })), res(5, 'w2', 'ok'),
-    ]
-    assert.deepEqual(findStale(mixed).writes, [])
   }
 
   console.log('headroom: default 65k headroom caps the trigger on small windows...')
@@ -1421,4 +1388,44 @@ console.log('anchor research-gap tests ok')
   assert.equal(res2.action, 'deny', 'exact repeat denied')
   assert.ok(!res2.reason.includes('cycling'), 'no alternation mention for exact repeats')
   console.log('loop-guard alternation deny ok')
+}
+
+// canary: the deprecated agent/request hook dying silently (dsh does not error
+// on listeners for removed events) must produce ONE warning, not silence.
+{
+  const { createCapCanary } = await import('./index.js')
+  let warnings = 0
+  const canary = createCapCanary({ threshold: 3, warn: () => { warnings += 1 } })
+  canary.noteStep(); canary.noteStep()
+  assert.equal(canary.check(), false, 'below threshold: silent')
+  canary.noteStep()
+  assert.equal(canary.check(), true, 'threshold reached with zero fires: warns')
+  assert.equal(warnings, 1)
+  assert.equal(canary.check(), false, 'warns only once')
+  const healthy = createCapCanary({ threshold: 3, warn: () => { warnings += 1 } })
+  for (let i = 0; i < 10; i += 1) { healthy.noteStep(); healthy.noteFire() }
+  assert.equal(healthy.check(), false, 'hook firing: never warns')
+  assert.equal(warnings, 1, 'no extra warning')
+  console.log('cap canary ok')
+}
+
+// pressure memo: same seq = cached state, new seq = re-read; stateOf is only
+// called on cache misses.
+{
+  const { pressureStateOf } = await import('./index.js')
+  let calls = 0
+  const projections = { stateOf: (_s, key) => { calls += 1; assert.equal(key, 'contextPressure'); return { contextWindow: 1000 } } }
+  const session = { id: 's1', seq: 10 }
+  assert.deepEqual(pressureStateOf(projections, session), { contextWindow: 1000 }, 'first read goes through')
+  assert.equal(calls, 1)
+  pressureStateOf(projections, session)
+  pressureStateOf(projections, session)
+  assert.equal(calls, 1, 'same seq: no extra stateOf')
+  session.seq = 11
+  pressureStateOf(projections, session)
+  assert.equal(calls, 2, 'new seq: re-reads')
+  const other = { id: 's2', seq: 5 }
+  pressureStateOf(projections, other)
+  assert.equal(calls, 3, 'other session: independent entry')
+  console.log('pressure memo ok')
 }

@@ -154,7 +154,8 @@ function compactionFor(ctx, agent) {
 function retainFor(ctx, compaction, session, sharedWindow) {
   try {
     const meter = ctx.get('tokenMeter')
-    const window = sharedWindow ?? ctx.get('sessionProjections')?.stateOf(session, 'contextPressure')?.contextWindow
+    const projections = ctx.get('sessionProjections')
+    const window = sharedWindow ?? (projections ? pressureStateOf(projections, session)?.contextWindow : undefined)
     if (!meter || !window) return {}
     const ratio = typeof compaction?.config?.retainRatio === 'number' ? compaction.config.retainRatio : 0.16
     const retainTokens = typeof compaction?.config?.retainTokens === 'number'
@@ -166,11 +167,76 @@ function retainFor(ctx, compaction, session, sharedWindow) {
   }
 }
 
+/**
+ * Memoized read of the `contextPressure` projection state, keyed by
+ * (session id, session seq).
+ *
+ * Why not `projections.stateOf(session, key)` directly:
+ *  - it is deprecated (one warning per key per registry, then removal risk);
+ *  - it re-folds every registered unit to the session cursor on EVERY call,
+ *    and `poolShare` reads it once per live chat on every pre-step.
+ *
+ * The state is a pure fold of committed events, so the same `session.seq`
+ * always yields the same state — the memo is semantically identical, and
+ * appending anything (masking, compaction, a step) moves the seq and busts
+ * the cache for free. This is also the single choke point to rewrite when
+ * upstream finally removes `stateOf` (BUGS.md 2026-12-13).
+ * @param {any} projections - the `sessionProjections` service
+ * @param {any} session
+ */
+const pressureMemo = new WeakMap()
+/** Sessions remembered per registry; the oldest are dropped past this (Map order = insertion). */
+const PRESSURE_MEMO_MAX_SESSIONS = 64
+export function pressureStateOf(projections, session) {
+  let bySession = pressureMemo.get(projections)
+  if (!bySession) pressureMemo.set(projections, bySession = new Map())
+  const cached = bySession.get(session.id)
+  if (cached !== undefined && cached.seq === session.seq) return cached.state
+  const state = projections.stateOf(session, 'contextPressure')
+  if (bySession.size >= PRESSURE_MEMO_MAX_SESSIONS) {
+    for (const id of bySession.keys()) {
+      if (bySession.size < PRESSURE_MEMO_MAX_SESSIONS) break
+      if (id !== session.id) bySession.delete(id)
+    }
+  }
+  bySession.set(session.id, { seq: session.seq, state })
+  return state
+}
+
 /** Current usage for `session`, via token-meter's contextPressure projection. */
 function usageOf(ctx, session) {
   const projections = ctx.get('sessionProjections')
   if (!projections) return { available: false }
-  return summarizeContextUsage(projections.stateOf(session, 'contextPressure'))
+  return summarizeContextUsage(pressureStateOf(projections, session))
+}
+
+/**
+ * Canary for the deprecated `agent/request` hook (BUGS.md 2026-12-10).
+ *
+ * The reply-reserve cap rides a hook dsh has deprecated with NO sanctioned
+ * replacement for per-request control overrides — and dsh does not error on
+ * listeners for removed events. If core ever drops the hook, the cap dies
+ * silently and compaction-basic's trigger math silently changes (the
+ * "~33% compaction" bug comes back with no signal). Every step issues
+ * exactly one request, so `threshold` steps with zero hook fires means the
+ * hook is dead: warn once. Pure; index.js wires the counters.
+ * @param {{ threshold?: number, warn: () => void }} deps
+ */
+export function createCapCanary({ threshold = 8, warn }) {
+  let steps = 0
+  let fires = 0
+  let warned = false
+  return {
+    noteStep() { steps += 1 },
+    noteFire() { fires += 1 },
+    /** @returns {boolean} true when the warning was just emitted. */
+    check() {
+      if (warned || steps < threshold || fires > 0) return false
+      warned = true
+      warn()
+      return true
+    },
+  }
 }
 
 /**
@@ -746,7 +812,8 @@ function body(ctx, config) {
     // size each candidate in tokens with the same estimate maskStale uses —
     // comparing raw chars against a token threshold was ~4× too loose.
     const sized = found.map(c => ({ ...c, tokens: estimate(c.message) }))
-    const contextWindow = ctx.get('sessionProjections')?.stateOf(session, 'contextPressure')?.contextWindow
+    const curateProjections = ctx.get('sessionProjections')
+    const contextWindow = curateProjections ? pressureStateOf(curateProjections, session)?.contextWindow : undefined
     const batch = contextWindow ? contextWindow * mask.batchRatio : 8192
     const { toDrop, gated } = gateCurate(sized, { batch })
     for (const seq of gated) {
@@ -776,8 +843,14 @@ function body(ctx, config) {
   // subtracts that same reserve from its trigger. dsh's DeepSeek adapter
   // defaults it to 256,000 — more than a local window. Cap it, never raising
   // a lower value the request or the adapter's model entry already has.
+  // Canary state shared by the agent/request handler below and the pre-step
+  // counter (see createCapCanary). Null when the cap is off.
+  const capCanary = maxOutputTokens === false ? null : createCapCanary({
+    warn: () => warn('cognitex: the agent/request hook has not fired across several steps — the reply-reserve cap (maxOutputTokens) is INACTIVE. dsh deprecated this hook with no per-request replacement; if it was removed, requests no longer carry the output reserve and compaction-basic\'s trigger math changes. Check that requests still carry a maxTokens reserve.'),
+  })
   if (maxOutputTokens !== false) {
     ctx.on('agent/request', async (payload, next) => {
+      capCanary.noteFire()
       const proposed = await next()
       try {
         let cap = maxOutputTokens
@@ -1089,8 +1162,11 @@ function body(ctx, config) {
     let compaction
     let contextWindow
     try {
+      capCanary?.noteStep()
+      capCanary?.check()
       compaction = compactionFor(ctx, agent)
-      contextWindow = ctx.get('sessionProjections')?.stateOf(agent.session, 'contextPressure')?.contextWindow
+      const projections = ctx.get('sessionProjections')
+      contextWindow = projections ? pressureStateOf(projections, agent.session)?.contextWindow : undefined
       tuneEngine(compaction, contextWindow)
       if (compaction && contextWindow) diagnose(compaction, agent, contextWindow)
       // Retry the terse-instruction install until the llm service is mounted
