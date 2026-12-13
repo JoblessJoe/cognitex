@@ -30,3 +30,13 @@ pnpm-lock.yaml
 session-*.jsonl
 session-*.jsonl.zstd
 session-log.jsonl
+
+# dev notes: only README (and docs the package ships) stay public
+*.md
+!README.md
+!DETAILS.md
+!SETUP-GUIDE.md
+!WHAT-IT-DOES.md
+!skill/SKILL.md
+Notes/
+forge/*.md
