@@ -15,7 +15,7 @@
  * @module dsh-compact-now
  */
 
-import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs'
+import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync, unlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
@@ -152,17 +152,23 @@ function compactionFor(ctx, agent) {
  * `window` overrides the reported window (a chat's share of a shared pool).
  */
 function retainFor(ctx, compaction, session, sharedWindow) {
+  const log = reason => (ctx.logger?.warn ?? console.warn).call(ctx.logger ?? console,
+    `cognitex: retainFor fell back to keep-last-node (${reason}); compaction will be more aggressive than retainRatio suggests`)
   try {
     const meter = ctx.get('tokenMeter')
     const projections = ctx.get('sessionProjections')
     const window = sharedWindow ?? (projections ? pressureStateOf(projections, session)?.contextWindow : undefined)
-    if (!meter || !window) return {}
+    if (!meter || !window) {
+      log(!meter ? 'token meter unavailable' : 'context window unknown')
+      return {}
+    }
     const ratio = typeof compaction?.config?.retainRatio === 'number' ? compaction.config.retainRatio : 0.16
     const retainTokens = typeof compaction?.config?.retainTokens === 'number'
       ? compaction.config.retainTokens
       : Math.floor(window * ratio)
     return { nodes: meter.measure(session).nodes, retainTokens }
-  } catch {
+  } catch (err) {
+    log(`measurement failed: ${err?.message ?? err}`)
     return {}
   }
 }
@@ -238,6 +244,51 @@ export function createCapCanary({ threshold = 8, warn }) {
     },
   }
 }
+
+/**
+ * Reap anchor files for sessions closed longer than `maxAgeMs`. Every session
+ * with the anchor enabled leaves a `~/.dsh/anchors/<session>.md` behind; without
+ * this they accumulate forever (one small file per chat, thousands over a
+ * lifetime). Same reaping pattern as `reapFullOutputDir` for capped bash
+ * output: age on mtime, regular files only, never throw into boot. The anchor
+ * is per-session state, so a file older than 30 days belongs to a session
+ * that is gone or archived — nothing reads it back.
+ * @param {string} dir anchor directory
+ * @param {{ maxAgeMs?: number, now?: number }} [options]
+ * @returns {number} files removed
+ */
+export function reapAnchorFiles(dir, { maxAgeMs = ANCHOR_MAX_AGE_MS, now = Date.now() } = {}) {
+  let removed = 0
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return 0 // no directory yet: nothing to reap
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+    const path = join(dir, entry.name)
+    let stat
+    try {
+      stat = statSync(path)
+    } catch {
+      continue
+    }
+    if (now - stat.mtimeMs <= maxAgeMs) continue
+    try {
+      unlinkSync(path)
+      removed += 1
+    } catch {
+      /* a file we can't delete is not worth breaking boot over */
+    }
+  }
+  return removed
+}
+
+/** Anchor files older than this are reaped at startup (30 days). */
+export const ANCHOR_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+/** Whether the startup sweep of ~/.dsh/anchors already ran this process. */
+let reapedAnchorDirs = false
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -654,6 +705,13 @@ function body(ctx, config) {
     }
     if (typeof anchorCfg.dir !== 'string' || anchorCfg.dir === '') {
       throw new Error('cognitex: anchor.dir must be a non-empty string')
+    }
+    // Reap anchor files from sessions closed long ago (once per process; a
+    // settings remount must not sweep the directory again mid-session).
+    if (!reapedAnchorDirs) {
+      reapedAnchorDirs = true
+      const removed = reapAnchorFiles(anchorCfg.dir)
+      if (removed > 0) ctx.logger?.info?.(`cognitex: reaped ${removed} stale anchor file(s) from ~/.dsh/anchors`)
     }
   }
   // Per-agent anchor state: last step, last seen usage percent (to spot a

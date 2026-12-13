@@ -1429,3 +1429,27 @@ console.log('anchor research-gap tests ok')
   assert.equal(calls, 3, 'other session: independent entry')
   console.log('pressure memo ok')
 }
+
+// anchor reaping: files older than the age cap are removed, fresh ones and
+// non-.md entries are untouched; a missing directory is a no-op.
+{
+  const { reapAnchorFiles, ANCHOR_MAX_AGE_MS } = await import('./index.js')
+  const { mkdtempSync, writeFileSync, utimesSync, existsSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'cognitex-anchors-'))
+  const now = Date.now()
+  const old = join(dir, 'old-session.md')
+  const fresh = join(dir, 'fresh-session.md')
+  const subdir = join(dir, 'nested.md')
+  writeFileSync(old, 'x'); writeFileSync(fresh, 'x'); writeFileSync(subdir, 'x')
+  const past = new Date(now - ANCHOR_MAX_AGE_MS - 60_000)
+  utimesSync(old, past, past)
+  mkdirSync(join(dir, 'a-directory'), { recursive: true }) // dirs must be ignored
+  assert.equal(reapAnchorFiles(dir, { now }), 1, 'one stale .md removed')
+  assert.ok(!existsSync(old), 'stale anchor gone')
+  assert.ok(existsSync(fresh), 'fresh anchor kept')
+  assert.ok(existsSync(join(dir, 'a-directory')), 'directories untouched')
+  assert.equal(reapAnchorFiles(join(dir, 'does-not-exist'), { now }), 0, 'missing dir: no-op, no throw')
+  console.log('anchor reaping ok')
+}
