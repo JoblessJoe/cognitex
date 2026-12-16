@@ -1795,9 +1795,30 @@ console.log('anchor research-gap tests ok')
   // No fragment recorded -> goal check skipped (nothing to verify).
   const noFragment = checkSurvival({ session: lostSession, fragment: null, liveIds: [] })
   assert.equal(noFragment.ok, true, 'no fragment: nothing to lose')
-  // Injected survivedFn (test seam).
-  const forced = checkSurvival({ session: lostSession, fragment: 'x', liveIds: [] }, () => false)
+  // Injected survivedFn (test seam) — a distinctive fragment, not a substring
+  // that could collide with the summary text.
+  const forced = checkSurvival({ session: lostSession, fragment: 'paraphrased-away-goal', liveIds: [] }, () => false)
   assert.equal(forced.goalLost, true, 'injected fn wired')
+
+  // OR-branch fix (review): the summary ALONE carrying the goal counts as
+  // survived — goalSurvivedOnSurface skips compact-checkpoint by design (B2),
+  // so the old check alone would report "lost" for a perfect summary whose
+  // shadowing removed the only other copy of the goal.
+  const summaryOnly = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: '<compacted-summary>\nthe user wants to fix the login bug in auth.ts\n</compacted-summary>' }], source: { kind: 'compact-checkpoint' } } } },
+  ])
+  const onlySummary = checkSurvival({ session: summaryOnly, fragment: 'fix the login bug', liveIds: [] })
+  assert.equal(onlySummary.ok, true, 'summary-only goal survival counts')
+  assert.equal(onlySummary.goalLost, false)
+
+  // No summary frame on the surface (usage-drop heuristic without a frame):
+  // goal falls back to the retained-content check; the id check is skipped.
+  const noSummary = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'fix the login bug in auth.ts' }] } } },
+  ])
+  const ns = checkSurvival({ session: noSummary, fragment: 'fix the login bug', liveIds: ['7'] })
+  assert.equal(ns.ok, true, 'no frame: goal kept in retained content, ids unverifiable')
+  assert.deepEqual(ns.idsLost, [], 'id check skipped without a summary')
   console.log('F3 survival check ok')
 }
 
@@ -1846,6 +1867,10 @@ console.log('anchor research-gap tests ok')
   const off = effectiveConfig({ mask: false })
   assert.equal(off.mask, false)
   assert.equal(off.after, false)
+  // Review fix: a globally-disabled nudge must report false, not true.
+  assert.equal(effectiveConfig({}).nudge, true, 'nudge on by default')
+  assert.equal(effectiveConfig({ nudge: false }).nudge, false, 'nudge: false reported')
+  assert.equal(effectiveConfig({ nudge: { enabled: false } }).nudge, false, 'nudge.enabled: false reported')
   console.log('F4 effectiveConfig ok')
 }
 

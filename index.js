@@ -485,6 +485,10 @@ function body(ctx, config) {
       }
       let body = {}
       try {
+        // F4 (REVIEW-2026-12-16): the EFFECTIVE config is session-independent
+        // — serve it always (the settings card fetches without a session id,
+        // so gating it on `agent` made the whole live-defaults path a no-op).
+        body = { config: effectiveConfig(config) }
         const id = new URL(req.url || '/', 'http://localhost').searchParams.get('session')
         const agent = id ? chats.get(id)?.ref.deref() : undefined
         if (agent) {
@@ -497,11 +501,8 @@ function body(ctx, config) {
           // (REVIEW-2026-12-16 B5).
           const running = share ? busyOnModel(share.chats, share.target) : []
           body = {
+            ...body,
             ...withWindow(usageOf(ctx, agent.session), share?.contextWindow),
-            // F4 (REVIEW-2026-12-16): the EFFECTIVE config, so the settings
-            // card can show real values instead of hardcoded defaults that
-            // drift from the host (B6's class, fixed permanently).
-            config: effectiveConfig(config),
             ...(share && {
               pool: share.pool, others: share.others, othersTokens: share.othersTokens,
               fairShare: share.fairShare, chats: chatsView,
@@ -697,7 +698,7 @@ function body(ctx, config) {
       text: {
         type: 'string',
         required: true,
-        description: 'The new body for that section (Markdown bullets encouraged). It REPLACES the section; for "decisions", phrase it as an append if you want to keep the old lines (re-read is not available to you — write the full list).',
+        description: 'The new body for that section (Markdown bullets encouraged). It REPLACES the section — there is no append mode, so include any old lines you want to keep (the anchor file is a regular file; read it first if unsure).',
       },
     },
     output: {
@@ -844,10 +845,6 @@ function body(ctx, config) {
   const goalFragment = text => {
     const n = normalizeText(text)
     return n.length <= 80 ? n : n.slice(0, 80)
-  }
-  /** True when some message on the surface still contains the goal fragment. */
-  function goalSurvived(session, fragment) {
-    return goalSurvivedOnSurface(session, fragment)
   }
   const anchorOf = agent => anchorPath(anchorCfg.dir, agent.session.id)
 
@@ -1218,20 +1215,16 @@ function body(ctx, config) {
         // below IS the recovery: the anchor rides along whatever the verdict.
         const liveIds = liveRecallIds(agent.session, { max: 20 })
         const survival = checkSurvival({ session: agent.session, fragment: st.goalFragment, liveIds })
-        if (survival.goalLost) {
-          warn('cognitex: the compaction summary lost the goal — the anchor is re-injected below')
-        }
+        // Telemetry (F8): ONE verdict line per compaction (the summary-size
+        // line is logged by the compaction/end listener). COGNITEX_TRACE
+        // raises the level so verdicts become visible without tracing.
+        const kept = `${liveIds.length - survival.idsLost.length}/${liveIds.length}`
+        if (survival.ok) info(`cognitex: compaction survived — goal kept, ${kept} recall ids still named in the summary`)
+        else warn(`cognitex: compaction summary check FAILED — goal ${survival.goalLost ? 'LOST' : 'kept'}, ${kept} recall ids still named in the summary`)
         if (survival.idsLost.length > 0) {
-          warn(`cognitex: the compaction summary lost ${survival.idsLost.length} recall id(s) (${survival.idsLost.join(', ')}) — they are listed in the anchor injection below`)
+          warn(`cognitex: recall ids no longer named by the summary: ${survival.idsLost.join(', ')} (still recallable via recall_output; the anchor injection below re-lists them)`)
         }
         st.lastInjectStep = step
-        // Telemetry (F8): one line per compaction — summary size + survival
-        // verdict — so summary tuning stops being guesswork. COGNITEX_TRACE
-        // raises it to info.
-        const summaryText = latestSummaryText(agent.session)
-        const summaryChars = summaryText ? summaryText.length : undefined
-        if (survival.ok) info(`cognitex: compaction survived — goal kept${summaryChars !== undefined ? `, summary ~${Math.round(summaryChars / 4)} tok` : ''}, ${liveIds.length - survival.idsLost.length}/${liveIds.length} recall ids kept`)
-        else warn(`cognitex: compaction summary check FAILED — goal ${survival.goalLost ? 'LOST' : 'kept'}, ${liveIds.length - survival.idsLost.length}/${liveIds.length} recall ids kept${summaryChars !== undefined ? `, summary ~${Math.round(summaryChars / 4)} tok` : ''}`)
         return compactionAnchorText(file, liveIds)
       }
       // Stall + periodic anchors ride on the previous tool result (see post-execute
@@ -1358,23 +1351,31 @@ function body(ctx, config) {
         }
         const text = nextNudge(st, usageOf(ctx, exec.agent.session).percentUsed, n, boundary)
         // F5 (REVIEW-2026-12-16): when the shared KV pool is tight, appending
-        // the biggest visible outputs' curate ids to the nudge lets the model
-        // free space immediately — no context_status round-trip first. At most
-        // one such line per chat (st.tightNudged), so it never nags.
+        // the biggest visible outputs' curate ids lets the model free space
+        // immediately — no context_status round-trip first. At most ONE such
+        // line per chat, and only when there is actually something to curate
+        // (burning the flag on an empty list would waste it); the pool query
+        // is rate-limited to once per 30 s because this runs after every tool.
         let tightLine = ''
         if (!st.tightNudged && mask !== false) {
-          try {
-            const share = await poolShare(exec.agent.session)
-            if (share) {
-              const running = busyOnModel(share.chats, share.target)
-              const { tight } = poolPressure(share.pool, running, share.reserve)
-              if (tight) {
-                const line = bigOutputsLine(exec.agent.session, mask)
-                if (line) tightLine = `[pool tight: ${line} — curate them now if you are done with them]`
-                st.tightNudged = true
+          const now = Date.now()
+          if (!st.lastPoolCheck || now - st.lastPoolCheck > 30_000) {
+            st.lastPoolCheck = now
+            try {
+              const share = await poolShare(exec.agent.session)
+              if (share) {
+                const running = busyOnModel(share.chats, share.target)
+                const { tight } = poolPressure(share.pool, running, share.reserve)
+                if (tight) {
+                  const line = bigOutputsLine(exec.agent.session, mask)
+                  if (line) {
+                    tightLine = `[pool tight: ${line} — curate them now if you are done with them]`
+                    st.tightNudged = true
+                  }
+                }
               }
-            }
-          } catch { /* never break the turn */ }
+            } catch { /* never break the turn */ }
+          }
         }
         const extra = text && tightLine ? `${text} ${tightLine}` : (text || tightLine)
         return extra ? { ...decision, content: [...content, { type: 'text', text: extra }] } : decision
@@ -1478,9 +1479,9 @@ const ANCHOR_UPDATE_DESCRIPTION =
   + 'compactions. Use it when the plan is wrong, when you learn a decision worth remembering, or '
   + 'when "done" becomes clearer: write the new state down so a future compaction cannot lose it. '
   + 'Sections: "why" (what outcome this task serves), "success" (what done looks like), "decisions" '
-  + '(key decisions and their rationale). The text REPLACES the chosen section, so for "decisions" '
-  + 'include the old lines you want to keep. The Goal section is verbatim and plugin-managed — you '
-  + 'cannot and must not change it.'
+  + '(key decisions and their rationale). The text REPLACES the chosen section — there is no append '
+  + 'mode, so include any old lines you want to keep (read the anchor file first if unsure). The '
+  + 'Goal section is verbatim and plugin-managed — you cannot and must not change it.'
 
 const CURATE_DESCRIPTION =
   'Drop tool outputs you have just finished using, right now, to free context mid-task. Use it '
@@ -1609,7 +1610,7 @@ export function effectiveConfig(config) {
     minChars: mask === false ? false : num(mask.minChars, MASK_DEFAULTS.minChars),
     bash: config?.bashMaxChars === false ? false : num(config?.bashMaxChars, DEFAULT_BASH_MAX_CHARS),
     reply: config?.maxOutputTokens === false ? false : num(config?.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS),
-    nudge: nudge.enabled !== false,
+    nudge: config?.nudge !== false && nudge.enabled !== false,
     mask: mask !== false,
     loopGuard: config?.loopGuard !== false,
     anchor: config?.anchor !== false,
@@ -1646,15 +1647,31 @@ export function latestSummaryText(session) {
  * constraints (arXiv 2610.31778: ~1/3 of rules gone after the FIRST summary,
  * growing with every compaction), and the goal fragment is the plugin's core
  * guarantee — so verify it, don't assume it. Pure; index.js wires the warn.
- * @param {{ session: any, fragment: string | null, liveIds: string[], anchorText: string | null }} input
+ *
+ * The goal counts as SURVIVED when EITHER the summary still carries the
+ * fragment OR any retained (non-checkpoint, non-anchor) message does: the
+ * summary replaced the shadowed history, so it is exactly the thing worth
+ * verifying. goalSurvivedOnSurface alone would over-report — it skips
+ * compact-checkpoint messages by design (B2), so a PERFECT summary whose
+ * shadowing removed the only other copy of the goal would still read as
+ * "lost". Recall ids are checked against the summary text alone (the
+ * rehydration hint in the anchor injection always re-lists live ids, so
+ * nothing is ever truly unreachable). When no summary is found (compaction
+ * flagged by the usage-drop heuristic but no frame on the surface), the goal
+ * falls back to the retained-content check and the id check is skipped.
+ * @param {{ session: any, fragment: string | null, liveIds: string[] }} input
  * @param {(session: any, fragment: string) => boolean} [survivedFn] - injectable for tests; defaults to goalSurvivedOnSurface.
  * @returns {{ ok: boolean, goalLost: boolean, idsLost: string[] }}
  */
-export function checkSurvival({ session, fragment, liveIds = [], anchorText = null }, survivedFn = goalSurvivedOnSurface) {
-  const goalLost = Boolean(fragment) && !survivedFn(session, fragment)
-  const summary = latestSummaryText(session) ?? ''
-  const needle = summary.toLowerCase()
-  const idsLost = liveIds.filter(id => !needle.includes(`id "${id}"`))
+export function checkSurvival({ session, fragment, liveIds = [] }, survivedFn = goalSurvivedOnSurface) {
+  const summary = latestSummaryText(session)
+  const needle = (summary ?? '').toLowerCase()
+  let goalLost = false
+  if (fragment) {
+    const inSummary = summary !== undefined && needle.includes(fragment.toLowerCase())
+    goalLost = !inSummary && !survivedFn(session, fragment)
+  }
+  const idsLost = summary === undefined ? [] : liveIds.filter(id => !needle.includes(`id "${id}"`))
   return { ok: !goalLost && idsLost.length === 0, goalLost, idsLost }
 }
 
@@ -1763,7 +1780,7 @@ function afterStepsByNameFor(base, multiplier) {
  * T4: the one-line rehydration hint appended to a successful compact_now
  * result. Lists the recall ids still live so the model knows what it can get
  * back; "nothing masked yet" when there are none.
- * @param {string[]|undefined} recallIds - live recall ids (oldest first, ≤10).
+ * @param {string[]|undefined} recallIds - live recall ids (oldest first, ≤20).
  */
 export function compactionAnchorText(file, recallIds) {
   const base = renderAnchorInjection(file, { mode: 'compaction' })
