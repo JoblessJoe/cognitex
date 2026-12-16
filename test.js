@@ -1759,3 +1759,107 @@ console.log('anchor research-gap tests ok')
   assert.deepEqual(maskingFromStats(recallClassStats(entries)), adaptiveMasking(entries), 'stats path == entries path')
   console.log('maskingFromStats equivalence ok')
 }
+
+// ---- REVIEW-2026-12-16 Phase 3 regression tests ---------------------------
+
+// F3: latestSummaryText finds the <compacted-summary> frame; checkSurvival
+// reports goal loss and lost recall ids.
+{
+  const { latestSummaryText, checkSurvival } = await import('./index.js')
+  const summarySession = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'checkpoint:\n\n<compacted-summary>\nGoal kept here. id "7" still matters.\n</compacted-summary>' }] } } },
+  ])
+  const text = latestSummaryText(summarySession)
+  assert.match(text, /Goal kept here/, 'summary frame extracted')
+  assert.ok(!text.includes('<compacted-summary>'), 'frame markers stripped')
+
+  // Goal survived + id present -> ok.
+  const okSession = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'fix the login bug in auth.ts' }] } } },
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: '<compacted-summary>\nthe user wants to fix the login bug in auth.ts; recall id "7"\n</compacted-summary>' }], source: { kind: 'compact-checkpoint' } } } },
+  ])
+  const ok = checkSurvival({ session: okSession, fragment: 'fix the login bug', liveIds: ['7'] })
+  assert.deepEqual(ok, { ok: true, goalLost: false, idsLost: [] }, 'goal + id survived')
+
+  // Goal paraphrased away + id missing -> both flagged. The surface here is
+  // POST-compaction: only the checkpoint remains (the original user message
+  // was shadowed away), so the fragment genuinely exists nowhere.
+  const lostSession = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: '<compacted-summary>\nworking on some authentication issue\n</compacted-summary>' }], source: { kind: 'compact-checkpoint' } } } },
+  ])
+  const lost = checkSurvival({ session: lostSession, fragment: 'fix the login bug', liveIds: ['7', '9'] })
+  assert.equal(lost.ok, false)
+  assert.equal(lost.goalLost, true, 'paraphrased goal flagged')
+  assert.deepEqual(lost.idsLost, ['7', '9'], 'both recall ids flagged as lost from the summary')
+
+  // No fragment recorded -> goal check skipped (nothing to verify).
+  const noFragment = checkSurvival({ session: lostSession, fragment: null, liveIds: [] })
+  assert.equal(noFragment.ok, true, 'no fragment: nothing to lose')
+  // Injected survivedFn (test seam).
+  const forced = checkSurvival({ session: lostSession, fragment: 'x', liveIds: [] }, () => false)
+  assert.equal(forced.goalLost, true, 'injected fn wired')
+  console.log('F3 survival check ok')
+}
+
+// F1: replaceAnchorSection edits one section, refuses the Goal, keeps order.
+{
+  const { replaceAnchorSection, renderAnchorFile, parseAnchorSections, sectionBody, SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_DECISIONS } = await import('./anchor.js')
+  const base = renderAnchorFile({ existing: null, goalText: 'the verbatim goal', todos: [{ content: 'do the thing', status: 'in_progress' }], step: 3, now: 0 })
+  assert.match(base, /the verbatim goal/)
+  // Goal is refused.
+  const refused = replaceAnchorSection(base, SEC_GOAL, 'paraphrased')
+  assert.equal(refused.ok, false)
+  assert.match(refused.reason, /verbatim/, 'goal refusal explains why')
+  // Unknown section refused.
+  assert.equal(replaceAnchorSection(base, 'Nonexistent', 'x').ok, false)
+  // Why edit: only that section changes; order and other bodies intact.
+  const edited = replaceAnchorSection(base, SEC_WHY, '- serves the user')
+  assert.equal(edited.ok, true)
+  assert.match(edited.text, /## Why this task exists\n- serves the user/)
+  assert.match(edited.text, /## Goal \(verbatim — do not paraphrase\)\nthe verbatim goal/, 'goal untouched')
+  const after = parseAnchorSections(edited.text)
+  assert.equal(sectionBody(after.sections, SEC_DECISIONS), '- _(none recorded)_', 'decisions intact')
+  assert.deepEqual(after.sections.map(s => s.name), [SEC_GOAL, SEC_WHY, SEC_SUCCESS, 'Current step', SEC_DECISIONS, 'Updated'], 'canonical order kept')
+  // Decisions replace works too.
+  const dec = replaceAnchorSection(edited.text, SEC_DECISIONS, '- chose X over Y because Z')
+  assert.equal(dec.ok, true)
+  assert.match(dec.text, /chose X over Y because Z/)
+  console.log('F1 replaceAnchorSection ok')
+}
+
+// F4: effectiveConfig fills defaults and honors false/overrides.
+{
+  const { effectiveConfig } = await import('./index.js')
+  const d = effectiveConfig({})
+  assert.equal(d.safe, 0.65, 'safe default matches the host')
+  assert.equal(d.hard, 0.85)
+  assert.equal(d.after, 4)
+  assert.equal(d.minChars, 2000)
+  assert.equal(d.bash, 4000)
+  assert.equal(d.reply, 16384)
+  const o = effectiveConfig({ safePointRatio: 0.7, mask: { afterSteps: 6 }, hardRatio: false, nudge: { within: 0.2 } })
+  assert.equal(o.safe, 0.7)
+  assert.equal(o.after, 6)
+  assert.equal(o.hard, false, 'false stays false')
+  assert.equal(o.within, 0.2)
+  assert.equal(o.minChars, 2000, 'unset mask keys fall back')
+  const off = effectiveConfig({ mask: false })
+  assert.equal(off.mask, false)
+  assert.equal(off.after, false)
+  console.log('F4 effectiveConfig ok')
+}
+
+// F7: subagent lineage lands in the preamble and survives re-renders.
+{
+  const { renderAnchorFile, parseAnchorSections } = await import('./anchor.js')
+  const first = renderAnchorFile({ existing: null, goalText: 'child goal', todos: null, step: 1, now: 0, lineage: 'parent-session-42' })
+  assert.match(first, /- parent session: parent-session-42/, 'lineage written')
+  // Re-render WITHOUT the lineage param: the preamble line must survive.
+  const again = renderAnchorFile({ existing: first, goalText: 'child goal', todos: null, step: 2, now: 1000 })
+  assert.match(again, /- parent session: parent-session-42/, 'lineage survives re-render')
+  assert.equal((again.match(/parent session/g) ?? []).length, 1, 'no duplicate lineage lines')
+  // Main-chat anchors (no lineage) carry nothing.
+  const plain = renderAnchorFile({ existing: null, goalText: 'g', todos: null, step: 1, now: 0 })
+  assert.ok(!plain.includes('parent session'), 'no lineage for main chats')
+  console.log('F7 anchor lineage ok')
+}

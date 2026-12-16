@@ -15,7 +15,7 @@
  *  4. Import the unpacked `index.js` — this is the check that would have
  *     caught the missing-files[] bug (an incomplete tarball crashes here).
  *  5. `apply()` with a mock cordis context and DEFAULT config; assert the
- *     four tools (compact_now, context_status, recall_output, curate)
+ *     five tools (compact_now, context_status, recall_output, curate, anchor_update)
  *     register.
  *  6. Validate every registered tool against the REAL dsh `ToolsService`
  *     (Rule 8 pre-restart check — the 2026-11-19 outage class: a tool
@@ -39,7 +39,7 @@ import assert from 'node:assert/strict'
 const repo = dirname(dirname(fileURLToPath(import.meta.url)))
 const DSH_TOOLS_LIB = '/home/jo/infra/deepseek-harness/packages/core/tools/lib/index.js'
 const PEERS = ['cordis', 'dsh-compaction', 'dsh-llm', 'dsh-tools', 'schemastery']
-const EXPECTED_TOOLS = ['compact_now', 'context_status', 'recall_output', 'curate']
+const EXPECTED_TOOLS = ['compact_now', 'context_status', 'recall_output', 'curate', 'anchor_update']
 
 const root = mkdtempSync(join(tmpdir(), 'cognitex-install-sim-'))
 const fakeHome = join(root, 'home')
@@ -154,7 +154,7 @@ const fire = async (event, ...args) => {
 const tools = []
 const ctx = makeCtx(tools)
 mod.apply(ctx, {}) // default config — the out-of-box experience
-check('apply() registers the four tools', () => {
+check('apply() registers the five tools', () => {
   const names = tools.map(t => t.name).sort()
   assert.deepEqual(names, [...EXPECTED_TOOLS].sort())
 })
