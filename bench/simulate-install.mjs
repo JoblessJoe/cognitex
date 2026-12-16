@@ -230,13 +230,26 @@ const makeRes = () => {
   })
 }
 {
-  // Authenticated -> 200 + JSON body.
+  // Authenticated -> 200 + JSON body, with the effective config (F4).
   services.connection = { requestRejection: () => undefined }
   const res = makeRes()
   await windowRoute.handler({ url: '/cognitex/window?session=sim-session' }, res)
-  check('window route serves JSON to an authenticated request (200)', () => {
+  check('window route serves JSON + effective config to an authenticated request (200)', () => {
     assert.equal(res.statusCode, 200)
-    assert.ok(typeof JSON.parse(res.body) === 'object')
+    const body = JSON.parse(res.body)
+    assert.equal(typeof body, 'object')
+    assert.equal(body.config.safe, 0.65, 'config served with the session view')
+  })
+  // The settings card fetches WITHOUT a session id (F4 review fix): config
+  // must still be served — gating it on a resolved agent made it a no-op.
+  const res2 = makeRes()
+  await windowRoute.handler({ url: '/cognitex/window' }, res2)
+  check('window route serves the effective config without a session id', () => {
+    assert.equal(res2.statusCode, 200)
+    const body = JSON.parse(res2.body)
+    assert.equal(body.config.safe, 0.65, 'config served session-independently')
+    assert.equal(body.config.hard, 0.85)
+    assert.equal(body.config.reply, 16384)
   })
 }
 delete services.connection

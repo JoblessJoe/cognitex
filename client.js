@@ -231,12 +231,16 @@ window.__ModuleLoader__.load({
     // the host for long — and they match it today: REVIEW-2026-12-16 B6).
     const D = { safe: 0.65, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
     // Effective defaults served by the host route (F4). null = not loaded yet
-    // (or the route is unavailable) -> fall back to D.
+    // (or the route is unavailable) -> fall back to D. Retried twice with a
+    // delay: a failed first fetch (server not ready at bundle load) would
+    // otherwise pin the card to the fallbacks for the whole page lifetime.
     let effective = null;
-    fetch('/cognitex/window')
+    const loadEffective = attempt => fetch('/cognitex/window')
       .then(r => r.json())
       .then(d => { if (d && d.config) effective = d.config; })
-      .catch(() => {});
+      .catch(() => {})
+      .then(() => { if (!effective && attempt < 2) setTimeout(() => loadEffective(attempt + 1), 3000); });
+    loadEffective(0);
     const SCSS = `
 .scs{display:flex;flex-direction:column;gap:36px;width:100%;color:var(--dsw-alias-label-primary);font-size:16px}
 .scs-card{display:flex;flex-direction:column;gap:2px}
