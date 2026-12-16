@@ -15,7 +15,7 @@
  *  4. Import the unpacked `index.js` — this is the check that would have
  *     caught the missing-files[] bug (an incomplete tarball crashes here).
  *  5. `apply()` with a mock cordis context and DEFAULT config; assert the
- *     four tools (compact_now, context_status, recall_output, curate)
+ *     five tools (compact_now, context_status, recall_output, curate, anchor_update)
  *     register.
  *  6. Validate every registered tool against the REAL dsh `ToolsService`
  *     (Rule 8 pre-restart check — the 2026-11-19 outage class: a tool
@@ -39,7 +39,7 @@ import assert from 'node:assert/strict'
 const repo = dirname(dirname(fileURLToPath(import.meta.url)))
 const DSH_TOOLS_LIB = '/home/jo/infra/deepseek-harness/packages/core/tools/lib/index.js'
 const PEERS = ['cordis', 'dsh-compaction', 'dsh-llm', 'dsh-tools', 'schemastery']
-const EXPECTED_TOOLS = ['compact_now', 'context_status', 'recall_output', 'curate']
+const EXPECTED_TOOLS = ['compact_now', 'context_status', 'recall_output', 'curate', 'anchor_update']
 
 const root = mkdtempSync(join(tmpdir(), 'cognitex-install-sim-'))
 const fakeHome = join(root, 'home')
@@ -154,7 +154,7 @@ const fire = async (event, ...args) => {
 const tools = []
 const ctx = makeCtx(tools)
 mod.apply(ctx, {}) // default config — the out-of-box experience
-check('apply() registers the four tools', () => {
+check('apply() registers the five tools', () => {
   const names = tools.map(t => t.name).sort()
   assert.deepEqual(names, [...EXPECTED_TOOLS].sort())
 })
@@ -230,13 +230,43 @@ const makeRes = () => {
   })
 }
 {
-  // Authenticated -> 200 + JSON body.
+  // Authenticated -> 200 + JSON body, with the effective config (F4).
   services.connection = { requestRejection: () => undefined }
   const res = makeRes()
   await windowRoute.handler({ url: '/cognitex/window?session=sim-session' }, res)
-  check('window route serves JSON to an authenticated request (200)', () => {
+  check('window route serves JSON + effective config to an authenticated request (200)', () => {
     assert.equal(res.statusCode, 200)
-    assert.ok(typeof JSON.parse(res.body) === 'object')
+    const body = JSON.parse(res.body)
+    assert.equal(typeof body, 'object')
+    assert.equal(body.config.safe, 0.65, 'config served with the session view')
+  })
+  // The settings card fetches WITHOUT a session id (F4 review fix): config
+  // must still be served — gating it on a resolved agent made it a no-op.
+  const res2 = makeRes()
+  await windowRoute.handler({ url: '/cognitex/window' }, res2)
+  check('window route serves the effective config without a session id', () => {
+    assert.equal(res2.statusCode, 200)
+    const body = JSON.parse(res2.body)
+    assert.equal(body.config.safe, 0.65, 'config served session-independently')
+    assert.equal(body.config.hard, 0.85)
+    assert.equal(body.config.reply, 16384)
+  })
+  // Pool-error path (review 2026-12-16, post-live-test): a session whose
+  // pool query throws must STILL get the config — the old bare `body = {}`
+  // in the catch silently re-killed F4 on any pool error.
+  const boomAgent = {
+    session: {
+      id: 'pool-boom', seq: 2, header: {},
+      requestContext: () => { throw new Error('boom') },
+    },
+  }
+  await fire('agent/status', { status: 'running', agent: boomAgent })
+  const res3 = makeRes()
+  await windowRoute.handler({ url: '/cognitex/window?session=pool-boom' }, res3)
+  check('window route keeps the config when the pool query throws', () => {
+    assert.equal(res3.statusCode, 200)
+    const body = JSON.parse(res3.body)
+    assert.equal(body.config.safe, 0.65, 'config survives a pool-share failure')
   })
 }
 delete services.connection

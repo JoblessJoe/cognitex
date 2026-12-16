@@ -25,7 +25,7 @@
  * Pure helpers only; index.js wires them to the session hooks and the file.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** Max chars of the first user message kept as the verbatim goal. */
@@ -49,6 +49,7 @@ const SYNTHETIC_SOURCES = new Set([
   'time-context',       // dsh time-context plugin: "Time sampled while preparing turn..."
   'session-reference',  // dsh session-reference plugin
   'tmux-context',       // dsh tmux-context plugin
+  'cognitex-anchor',    // our own post-compaction injection: never the goal (REVIEW-2026-12-16 B3)
 ])
 
 /**
@@ -67,7 +68,15 @@ const CHECKPOINT_MARKER = 'This is an automatically generated checkpoint'
 const CHECKPOINT_SOURCE_KIND = 'compact-checkpoint'
 
 /** The source kind dsh puts on a real human prompt (sdk/server.ts). */
-const HUMAN_SOURCE_KIND = 'user'
+export const HUMAN_SOURCE_KIND = 'user'
+
+/**
+ * The attribution prefix every anchor injection carries. Exported so other
+ * modules can recognize (and skip) our own injected text — e.g. the goal
+ * survival check, which must not count an earlier anchor injection as
+ * evidence that the goal survived a compaction (REVIEW-2026-12-16 B2).
+ */
+export const ANCHOR_NOTICE = '[task anchor — harness-injected system notice; NOT sent by the user]'
 
 /**
  * The anchor file path for a session id.
@@ -111,6 +120,11 @@ export function firstUserText(session) {
     const kind = message.source?.kind
     // Compaction checkpoints are never the goal, even as a fallback.
     if (kind === CHECKPOINT_SOURCE_KIND || text.startsWith(CHECKPOINT_MARKER)) continue
+    // Our own anchor injections are never the goal — not even as the last
+    // resort: an anchor injection IS a (truncated, one-lined) paraphrase of
+    // the goal, and capturing it would recreate the paraphrase-of-the-
+    // paraphrase failure the anchor exists to prevent (REVIEW-2026-12-16 B3).
+    if (kind === 'cognitex-anchor') continue
     // Allowlist: an explicitly human message is the goal, full stop.
     if (kind === HUMAN_SOURCE_KIND) return text
     const synthetic = (kind !== undefined && SYNTHETIC_SOURCES.has(kind)) || message.source?.baseline === true
@@ -197,9 +211,10 @@ const WHY_TEMPLATE =
  * @param {{content:string,status:string}[] | null} p.todos
  * @param {number} p.step - current step number.
  * @param {number} p.now - epoch ms.
+ * @param {string} [p.lineage] - parent session id (subagents only; F7).
  * @param {number} [p.percentUsed] - context usage percent, for the Updated line.
  */
-export function renderAnchorFile({ existing, goalText, todos, step, now, percentUsed }) {
+export function renderAnchorFile({ existing, goalText, todos, step, now, lineage, percentUsed }) {
   const { preamble, sections } = parseAnchorSections(existing)
   const get = name => sectionBody(sections, name)
 
@@ -231,7 +246,15 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, percent
   const out = []
   // The preamble may carry a stale "# Task anchor" heading from a previous
   // render; drop it so re-renders never stack duplicate headings.
-  const preambleBody = preamble.replaceAll(/^#\s*Task anchor\s*$/gm, '').trim()
+  let preambleBody = preamble.replaceAll(/^#\s*Task anchor\s*$/gm, '').trim()
+  // F7: subagent lineage — a `- parent session: <id>` line in the preamble
+  // (so it survives every re-render). Set on scaffold; never changed after.
+  if (lineage) {
+    const line = `- parent session: ${lineage}`
+    preambleBody = preambleBody
+      ? preambleBody.replace(/^- parent session: \S+$/m, line) || `${preambleBody}\n${line}`
+      : line
+  }
   if (preambleBody) out.push(preambleBody, '')
   out.push(`# Task anchor`, '')
   pushSection(out, SEC_GOAL, goal || '_(unavailable)_')
@@ -245,6 +268,38 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, percent
 
 function pushSection(out, name, body) {
   out.push(`## ${name}`, body.trim(), '')
+}
+
+/**
+ * Replace (or append) ONE section's body in an anchor file's text, keeping
+ * every other section byte-identical and the canonical order. The Goal section
+ * is refused here — it stays plugin-written and verbatim (the model may not
+ * paraphrase its own goal; that is the failure the anchor exists to prevent).
+ * Pure; used by the `anchor_update` tool (REVIEW-2026-12-16 F1). Unknown
+ * section names are refused too, so the file's shape can never drift.
+ * @param {string} text - the current anchor file text.
+ * @param {string} name - one of SEC_WHY / SEC_SUCCESS / SEC_DECISIONS.
+ * @param {string} body - the new section body (trimmed; may be '').
+ * @returns {{ ok: true, text: string } | { ok: false, reason: string }}
+ */
+export function replaceAnchorSection(text, name, body) {
+  const editable = new Set([SEC_WHY, SEC_SUCCESS, SEC_DECISIONS])
+  if (!editable.has(name)) {
+    return { ok: false, reason: `"${name}" is not an editable section; editable: ${[...editable].map(s => `"${s}"`).join(', ')}. The Goal section is verbatim and plugin-managed.` }
+  }
+  const { preamble, sections } = parseAnchorSections(text)
+  if (!sections.some(s => s.name === name)) {
+    return { ok: false, reason: `section "${name}" is not present in the anchor file` }
+  }
+  const out = []
+  const preambleBody = preamble.replaceAll(/^#\s*Task anchor\s*$/gm, '').trim()
+  if (preambleBody) out.push(preambleBody, '')
+  out.push(`# Task anchor`, '')
+  for (const section of SECTION_ORDER) {
+    const value = section === name ? String(body).trim() : sectionBody(sections, section)
+    pushSection(out, section, value ?? '')
+  }
+  return { ok: true, text: out.join('\n') + '\n' }
 }
 
 function deriveSuccess(todos) {
@@ -278,7 +333,7 @@ export function renderAnchorInjection(fileText, { mode, stalledSteps, completed 
   // user-role message as the human talking ("the user resent the same
   // message" — observed 2026-12-12, session b00037d3). Say who/what it is
   // before any content so it is never misattributed.
-  const notice = '[task anchor — harness-injected system notice; NOT sent by the user]'
+  const notice = ANCHOR_NOTICE
   if (mode === 'stall') {
     return `${notice} No plan progress for ${stalledSteps ?? '?'} steps (completed count frozen at ${completed ?? '?'}). `
       + `Goal: ${goal || '(see anchor file)'}. ${current || ''} `
@@ -298,16 +353,22 @@ function oneLine(text, max) {
 }
 
 /**
- * Write the anchor file (mkdir -p the directory). Never throws: a failed write
- * must not break the turn — the caller logs and continues with the in-memory path.
+ * Write the anchor file (mkdir -p the directory). Atomic: write to a temp
+ * file then rename, so a crash mid-write can never leave a truncated anchor —
+ * the one durable artifact the whole plugin guarantees (REVIEW-2026-12-16 B8).
+ * Never throws: a failed write must not break the turn — the caller logs and
+ * continues with the in-memory path.
  * @returns {boolean} whether the write succeeded.
  */
 export function writeAnchorFile(path, text) {
+  const tmp = `${path}.tmp-${process.pid}`
   try {
     mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, text, 'utf8')
+    writeFileSync(tmp, text, 'utf8')
+    renameSync(tmp, path)
     return true
   } catch {
+    try { unlinkSync(tmp) } catch { /* nothing to clean up */ }
     return false
   }
 }

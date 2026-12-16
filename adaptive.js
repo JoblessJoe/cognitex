@@ -2,10 +2,12 @@
  * T6: adaptive masking — the mask policy learns from what the model actually
  * does with `recall_output`, instead of trusting a fixed 4-step age heuristic.
  *
- * The only state is the plugin's in-memory recall log (index.js): every recall
- * is one entry, and it resets on a process restart, which is intended — a
- * restart just re-learns from scratch. This module is pure over that log so
- * test.js can drive it without a running harness.
+ * The only state is the plugin's recall log (index.js): every recall is one
+ * entry. The log is module-scoped (survives a settings remount) and its
+ * per-class aggregates are ALSO persisted to ~/.dsh/cognitex/adaptive.json,
+ * so the policy survives a process restart instead of re-learning from zero
+ * (REVIEW-2026-12-16 W13/F2). This module is pure over that log so test.js
+ * can drive it without a running harness.
  *
  * Feedback loop (computed once per safe point, in index.js):
  *   - a class (tool name) whose masked ids are never recalled is cheap to mask
@@ -15,6 +17,10 @@
  * Below `minSamples` of a class we have no signal and fall back to the fixed
  * heuristic.
  */
+
+import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 
 /** Minimum class samples before we trust the signal for that class. */
 export const ADAPTIVE_DEFAULT_MIN_SAMPLES = 3
@@ -49,6 +55,17 @@ export function recallClassStats(entries) {
  */
 export function adaptiveMasking(entries, { minSamples = ADAPTIVE_DEFAULT_MIN_SAMPLES } = {}) {
   const stats = recallClassStats(entries)
+  return maskingFromStats(stats, { minSamples })
+}
+
+/**
+ * Same adjustment as `adaptiveMasking`, but from pre-aggregated class stats —
+ * so persisted stats (adaptive.json) and live-log stats can be MERGED before
+ * the threshold is applied (REVIEW-2026-12-16 F2). Pure.
+ * @param {Map<string, { samples: number, never: number, often: number }>} stats
+ * @param {{ minSamples?: number }} [options]
+ */
+export function maskingFromStats(stats, { minSamples = ADAPTIVE_DEFAULT_MIN_SAMPLES } = {}) {
   const afterStepsMultiplier = {}
   const weightBonus = {}
   for (const [name, s] of stats) {
@@ -66,4 +83,72 @@ export function adaptiveMasking(entries, { minSamples = ADAPTIVE_DEFAULT_MIN_SAM
     }
   }
   return { afterStepsMultiplier, weightBonus }
+}
+
+// ---- persistence (recall-log snapshot) -------------------------------------
+// The whole recall log (the adaptive policy's only state) is snapshotted to
+// ~/.dsh/cognitex/recall-log.json and seeded back at import, so the policy
+// survives a process restart instead of re-learning from zero
+// (REVIEW-2026-12-16 W13/F2). Entries are `{ seq, name, count, masked }`;
+// seq collisions across sessions are harmless — a session only ever recalls
+// ids it masked itself, and masking that seq overwrites any stale entry.
+// A corrupt/unreadable file is ignored (fresh start), never thrown into boot.
+
+/** Default persistence path: ~/.dsh/cognitex/recall-log.json. */
+export function recallLogStorePath() {
+  return join(homedir(), '.dsh', 'cognitex', 'recall-log.json')
+}
+
+/**
+ * Read the persisted log snapshot. Returns [] on any problem (missing,
+ * corrupt, wrong shape) — the policy just starts fresh.
+ * @param {string} [path]
+ * @returns {{ seq: number, name: string, count: number, masked: boolean }[]}
+ */
+export function loadRecallLogSnapshot(path = recallLogStorePath()) {
+  let data
+  try {
+    data = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return []
+  }
+  if (!data || data.version !== 1 || !Array.isArray(data.entries)) return []
+  const out = []
+  for (const e of data.entries) {
+    if (!e || typeof e.seq !== 'number' || !Number.isSafeInteger(e.seq)) continue
+    if (typeof e.name !== 'string' || e.name === '') continue
+    const count = Number.isFinite(e.count) ? Math.max(0, Math.floor(e.count)) : 0
+    out.push({ seq: e.seq, name: e.name, count, masked: e.masked !== false })
+    if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
+  }
+  return out
+}
+
+/** Cap on entries written to the snapshot file (the live log caps lower). */
+export const RECALL_LOG_SNAPSHOT_MAX = 512
+
+/**
+ * Write the log snapshot atomically (tmp + rename). Never throws:
+ * persistence is a best-effort optimization, never worth breaking a turn over.
+ * @param {{ seq: number, name?: string, count: number, masked?: boolean }[]} entries
+ * @param {string} [path]
+ * @returns {boolean} whether the write succeeded.
+ */
+export function saveRecallLogSnapshot(entries, path = recallLogStorePath()) {
+  const out = []
+  for (const e of entries ?? []) {
+    if (!e || typeof e.seq !== 'number' || e.name === undefined) continue
+    out.push({ seq: e.seq, name: e.name, count: e.count ?? 0, masked: e.masked !== false })
+    if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
+  }
+  const tmp = `${path}.tmp-${process.pid}`
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(tmp, JSON.stringify({ version: 1, entries: out }), 'utf8')
+    renameSync(tmp, path)
+    return true
+  } catch {
+    try { unlinkSync(tmp) } catch { /* nothing to clean up */ }
+    return false
+  }
 }
