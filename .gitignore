@@ -40,3 +40,4 @@ session-log.jsonl
 !skill/SKILL.md
 Notes/
 forge/*.md
+.worktrees/
