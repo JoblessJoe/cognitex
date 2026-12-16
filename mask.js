@@ -117,15 +117,23 @@ export function isMaskedMessage(message) {
 export function liveRecallIds(session, { max = 10 } = {}) {
   const ids = []
   const seen = new Set()
+  // Full-marker pattern (same shape isMasked uses), not the bare
+  // `Call recall_output with id "N"` phrase: a model quoting the phrase in
+  // ordinary prose must not inflate the live-ids list (REVIEW-2026-12-16 B11).
+  const markerRe = /\[(?:smart-compaction|cognitex): [^\]]*Call recall_output with id "(\d+)"/
   for (const nodeSeq of session.surface.nodes) {
     const event = session.eventAt(nodeSeq)
     if (event?.type !== 'tool/result') continue
     const message = session.deriveEventMessage(event)
     if (!message || !Array.isArray(message.content)) continue
+    // Structural check first: our replacements carry the cognitex source.
+    const structural = message.source?.kind === 'cognitex' || message.source?.kind === 'smart-compaction'
     for (const block of message.content) {
       if (block?.type !== 'text' || typeof block.text !== 'string') continue
-      const match = /Call recall_output with id "(\d+)"/.exec(block.text)
+      const match = markerRe.exec(block.text)
       if (!match || seen.has(match[1])) continue
+      // Without a structural source, only trust a block that IS a full marker.
+      if (!structural && !block.text.trimStart().startsWith('[cognitex:') && !block.text.trimStart().startsWith('[smart-compaction:')) continue
       seen.add(match[1])
       ids.push(match[1])
       if (ids.length >= max) return ids

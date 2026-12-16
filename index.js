@@ -26,7 +26,7 @@ import { compactRange } from './compact.js'
 import {
   anchorPath, completedCountOf, createStallTracker, currentTodos, firstUserText,
   parseAnchorSections, renderAnchorFile, renderAnchorInjection, readAnchorFile,
-  sectionBody, writeAnchorFile, SEC_GOAL,
+  sectionBody, writeAnchorFile, SEC_GOAL, ANCHOR_NOTICE,
 } from './anchor.js'
 import { apply as applyLoopGuard } from './loop-guard.js'
 import { summarizeContextUsage } from './context-status.js'
@@ -99,6 +99,7 @@ export const Config = z.object({
     denyOn: z.natural().min(2).max(10),
     errorRepeats: z.natural().min(2).max(10),
     alternationMin: z.natural().min(3).max(20),
+    ignoreTools: z.array(z.string()),
   })).volatile().description('Loop guard v2: warn then deny on repeated (near-)identical calls, alternating A-B-A-B runs, and retrying failed calls. false = off (dsh-loop-breaker v1 does not need to be installed).'),
 })
 
@@ -266,7 +267,9 @@ export function reapAnchorFiles(dir, { maxAgeMs = ANCHOR_MAX_AGE_MS, now = Date.
     return 0 // no directory yet: nothing to reap
   }
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+    // Anchor files (`<session>.md`) and orphaned atomic-write temp files
+    // (`<session>.md.tmp-<pid>`, left behind if a write crashed — B8).
+    if (!entry.isFile() || !(entry.name.endsWith('.md') || /\.md\.tmp-\d+$/.test(entry.name))) continue
     const path = join(dir, entry.name)
     let stat
     try {
@@ -365,7 +368,7 @@ function body(ctx, config) {
       if (fresh && status !== 'idle' && (agent.session.header?.delegationDepth ?? 0) > 0) {
         poolShare(agent.session).then(share => {
           if (!share) return
-          const running = share.chats.filter(c => c.busy && c.provider === share.target.provider && c.model === share.target.model)
+          const running = busyOnModel(share.chats, share.target)
           const { tight, freeTokens } = poolPressure(share.pool, running, share.reserve)
           if (tight) warn(`cognitex: subagent dispatched into a tight shared KV pool (${freeTokens} of ${share.pool} tokens free, ${running.length} running); the bigger chats will compact to make room`)
         }).catch(() => {})
@@ -447,7 +450,21 @@ function body(ctx, config) {
         const agent = id ? chats.get(id)?.ref.deref() : undefined
         if (agent) {
           const share = await poolShare(agent.session)
-          body = { ...withWindow(usageOf(ctx, agent.session), share?.contextWindow), ...share && { pool: share.pool, others: share.others, othersTokens: share.othersTokens, fairShare: share.fairShare, chats: poolChats(share, id), ...poolPressure(share.pool, poolChats(share, id), share.reserve) } }
+          const chatsView = share ? poolChats(share, id) : undefined
+          // Tight math counts only BUSY chats on this model, exactly like
+          // context_status does — poolChats() includes idle self by design
+          // (the viewer always shows up), which would make the meter report
+          // "tight" for a session its own context_status says is fine
+          // (REVIEW-2026-12-16 B5).
+          const running = share ? busyOnModel(share.chats, share.target) : []
+          body = {
+            ...withWindow(usageOf(ctx, agent.session), share?.contextWindow),
+            ...(share && {
+              pool: share.pool, others: share.others, othersTokens: share.othersTokens,
+              fairShare: share.fairShare, chats: chatsView,
+              ...poolPressure(share.pool, running, share.reserve),
+            }),
+          }
         }
       } catch {
         body = {}
@@ -533,7 +550,7 @@ function body(ctx, config) {
       const safePointRatio = safeRatio === false ? undefined : safeRatio
       const bigOutputs = bigOutputsLine(session, mask)
       if (share === undefined) return { ...usage, safePointRatio, bigOutputs }
-      const running = share.chats.filter(c => c.busy && c.provider === share.target.provider && c.model === share.target.model)
+      const running = busyOnModel(share.chats, share.target)
       const { tight } = poolPressure(share.pool, running, share.reserve)
       return { ...usage, safePointRatio, poolTight: tight, poolOthers: running.length, bigOutputs }
     },
@@ -696,6 +713,18 @@ function body(ctx, config) {
   const anchorCfg = config.anchor === false
     ? { enabled: false }
     : { enabled: true, dir: join(homedir(), '.dsh', 'anchors'), everySteps: 15, stallSteps: 8, ...(config.anchor ?? {}) }
+  // Reap anchor files from sessions closed long ago (once per process; a
+  // settings remount must not sweep the directory again mid-session). Runs
+  // even when the anchor is DISABLED, so profiles that turned it off still
+  // clean up files older sessions left behind (REVIEW-2026-12-16 B10).
+  if (!reapedAnchorDirs) {
+    reapedAnchorDirs = true
+    const dirs = new Set([join(homedir(), '.dsh', 'anchors')])
+    if (anchorCfg.enabled && typeof anchorCfg.dir === 'string' && anchorCfg.dir !== '') dirs.add(anchorCfg.dir)
+    let removed = 0
+    for (const dir of dirs) removed += reapAnchorFiles(dir)
+    if (removed > 0) ctx.logger?.info?.(`cognitex: reaped ${removed} stale anchor file(s)`)
+  }
   if (anchorCfg.enabled) {
     if (!(Number.isInteger(anchorCfg.everySteps) && anchorCfg.everySteps >= 3)) {
       throw new Error(`cognitex: anchor.everySteps must be an integer >= 3 (got ${anchorCfg.everySteps})`)
@@ -705,13 +734,6 @@ function body(ctx, config) {
     }
     if (typeof anchorCfg.dir !== 'string' || anchorCfg.dir === '') {
       throw new Error('cognitex: anchor.dir must be a non-empty string')
-    }
-    // Reap anchor files from sessions closed long ago (once per process; a
-    // settings remount must not sweep the directory again mid-session).
-    if (!reapedAnchorDirs) {
-      reapedAnchorDirs = true
-      const removed = reapAnchorFiles(anchorCfg.dir)
-      if (removed > 0) ctx.logger?.info?.(`cognitex: reaped ${removed} stale anchor file(s) from ~/.dsh/anchors`)
     }
   }
   // Per-agent anchor state: last step, last seen usage percent (to spot a
@@ -729,19 +751,7 @@ function body(ctx, config) {
   }
   /** True when some message on the surface still contains the goal fragment. */
   function goalSurvived(session, fragment) {
-    if (!fragment) return true
-    const needle = fragment.toLowerCase()
-    for (const seq of session.surface.nodes) {
-      const event = session.eventAt(seq)
-      if (event === undefined) continue
-      const message = session.deriveEventMessage(event)
-      if (!message || !Array.isArray(message.content)) continue
-      const text = message.content
-        .filter(b => b?.type === 'text' && typeof b.text === 'string')
-        .map(b => b.text).join(' ').toLowerCase()
-      if (text.includes(needle)) return true
-    }
-    return false
+    return goalSurvivedOnSurface(session, fragment)
   }
   const anchorOf = agent => anchorPath(anchorCfg.dir, agent.session.id)
 
@@ -886,6 +896,10 @@ function body(ctx, config) {
         freeze: freezeMessage,
       })
     if (result.masked > 0) {
+      // Log what we hid so the adaptive policy sees hand-curated classes too —
+      // curate fires exactly when the model judges output consumed, the
+      // strongest "safe to mask" signal there is (REVIEW-2026-12-16 B4).
+      logCuratedMasks(recallLog, session, toDrop)
       info(`cognitex: curate hid ${result.masked} tool output(s) (~${result.tokensSaved} tokens); recall_output brings them back`)
     }
     return {
@@ -1340,6 +1354,64 @@ function renderContextStatus(value) {
   const action = contextStatusAction(value)
   const out = action ? `${head} ${action}` : head
   return value.bigOutputs ? `${out} ${value.bigOutputs}` : out
+}
+
+/**
+ * True when some message on the surface still contains the goal fragment.
+ * Skips the plugin's OWN anchor injections (`cognitex-anchor`) and compaction
+ * checkpoints (`compact-checkpoint`): both contain or restate goal text by
+ * construction, so counting them would make the survival check pass trivially
+ * no matter how badly a summary paraphrased the goal (REVIEW-2026-12-16 B2).
+ * @param {any} session
+ * @param {string | null} fragment
+ * @returns {boolean}
+ */
+export function goalSurvivedOnSurface(session, fragment) {
+  if (!fragment) return true
+  const needle = fragment.toLowerCase()
+  for (const seq of session.surface.nodes) {
+    const event = session.eventAt(seq)
+    if (event === undefined) continue
+    const message = session.deriveEventMessage(event)
+    if (!message || !Array.isArray(message.content)) continue
+    const kind = message.source?.kind
+    if (kind === 'cognitex-anchor' || kind === 'compact-checkpoint') continue
+    const text = message.content
+      // Periodic/stall injections ride on tool results (no source kind of
+      // their own), so also skip blocks that ARE an anchor injection.
+      .filter(b => b?.type === 'text' && typeof b.text === 'string' && !b.text.startsWith(ANCHOR_NOTICE))
+      .map(b => b.text).join(' ').toLowerCase()
+    if (text.includes(needle)) return true
+  }
+  return false
+}
+
+/**
+ * Record freshly hand-curated (dropped) outputs in the recall log so the
+ * adaptive masking policy learns from them exactly like auto-masked ones
+ * (REVIEW-2026-12-16 B4). Pure over the log + session; prunes to the cap.
+ * @param {Map<number, { name?: string, count: number, masked?: boolean }>} recallLog
+ * @param {any} session
+ * @param {{ seq: number, message: any }[]} toDrop - the candidates that were masked.
+ */
+export function logCuratedMasks(recallLog, session, toDrop) {
+  const calls = toolCallsById(session)
+  for (const c of toDrop) {
+    const name = toolNameForCalls(calls, c.message)
+    if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true })
+  }
+  pruneRecallLog(recallLog)
+}
+
+/**
+ * The chats that actually hold KV right now: busy, same provider+model.
+ * The tight/pool-pressure math must use THIS list, never the display list
+ * (`poolChats` includes idle self by design — REVIEW-2026-12-16 B5).
+ * @param {{ id: string, busy: boolean, provider?: string, model?: string, usedTokens?: number }[]} chats
+ * @param {{ provider?: string, model?: string }} target
+ */
+export function busyOnModel(chats, target) {
+  return chats.filter(c => c.busy && c.provider === target?.provider && c.model === target?.model)
 }
 
 /** Names the biggest visible outputs so `curate` has ids to work with; '' when none are worth it. */

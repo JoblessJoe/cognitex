@@ -209,10 +209,15 @@ function headTailCap(text, maxChars, fullPath) {
  * @param {{ patterns?: RegExp, tailLines?: number }} options
  */
 function errorsCap(text, fullPath, { patterns = BASH_ERROR_LINE_PATTERN, tailLines = BASH_ERROR_TAIL_LINES } = {}) {
+  // A /g regex would advance `lastIndex` across `.test()` calls and skip
+  // alternate lines; strip the flag so the pattern is a pure per-line test
+  // (REVIEW-2026-12-16 B9). Config strings compile with 'i' only, but a
+  // hand-edited profile can pass a RegExp object.
+  const re = patterns.global ? new RegExp(patterns.source, patterns.flags.replace(/g/g, '')) : patterns
   const lines = text.split('\n')
   const keep = new Set()
   for (let i = 0; i < lines.length; i += 1) {
-    if (patterns.test(lines[i])) keep.add(i)
+    if (re.test(lines[i])) keep.add(i)
   }
   for (let i = Math.max(0, lines.length - tailLines); i < lines.length; i += 1) keep.add(i)
   const kept = lines.filter((_line, i) => keep.has(i))

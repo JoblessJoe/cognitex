@@ -5,7 +5,7 @@
 //   node test.js
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { summarizeContextUsage } from './context-status.js'
@@ -1452,4 +1452,178 @@ console.log('anchor research-gap tests ok')
   assert.ok(existsSync(join(dir, 'a-directory')), 'directories untouched')
   assert.equal(reapAnchorFiles(join(dir, 'does-not-exist'), { now }), 0, 'missing dir: no-op, no throw')
   console.log('anchor reaping ok')
+}
+
+// ---- REVIEW-2026-12-16 Phase 1 regression tests ---------------------------
+
+// B1: loop guard never counts an ignored (zero-arg) tool — context_status
+// repeated after every finished step must not trip warn/deny.
+{
+  const { createLoopGuard } = await import('./loop-guard.js')
+  const g = createLoopGuard()
+  for (let i = 0; i < 10; i += 1) {
+    const r = g.observe('context_status', {})
+    assert.equal(r.action, 'allow', `context_status call ${i + 1}: allowed`)
+    g.reportResult('context_status', {}, false)
+  }
+  // ...while a real repeated call still escalates.
+  const g2 = createLoopGuard()
+  const seq = ['bash', 'bash', 'bash'].map(() => g2.observe('grep', { pattern: 'x' }))
+  assert.deepEqual(seq.map(r => r.action), ['allow', 'warn', 'deny'], 'normal escalation intact')
+  // An explicit empty ignore list re-enables counting (config override wins).
+  const g3 = createLoopGuard({ ignoreTools: [] })
+  assert.equal(g3.observe('context_status', {}).action, 'allow')
+  assert.equal(g3.observe('context_status', {}).action, 'warn')
+  assert.equal(g3.observe('context_status', {}).action, 'deny')
+  console.log('B1 loop-guard ignoreTools ok')
+}
+
+// B2: goalSurvivedOnSurface must not count our own anchor injections.
+{
+  const { goalSurvivedOnSurface } = await import('./index.js')
+  const { ANCHOR_NOTICE } = await import('./anchor.js')
+  const anchorMsg = text => ({
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text }], source: { kind: 'cognitex-anchor' } } },
+  })
+  const userMsg = text => ({
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text }] } },
+  })
+  const onlyAnchor = makeLiveSession([
+    anchorMsg(`${ANCHOR_NOTICE} Goal: review the code and find bugs. Continue...`),
+  ])
+  assert.equal(goalSurvivedOnSurface(onlyAnchor, 'review the code and find bugs'), false,
+    'an anchor injection alone is NOT goal survival')
+  const withUser = makeLiveSession([
+    userMsg('please review the code and find bugs in this repo'),
+    anchorMsg(`${ANCHOR_NOTICE} Goal: review the code and find bugs.`),
+  ])
+  assert.equal(goalSurvivedOnSurface(withUser, 'review the code and find bugs'), true,
+    'a real user message still counts')
+  // Periodic/stall injections ride on tool results (no source kind) — the
+  // anchor-notice block must be skipped there too.
+  const toolWithInjection = {
+    type: 'tool/result',
+    data: { message: { role: 'tool', content: [
+      { type: 'text', text: 'tool output here' },
+      { type: 'text', text: `${ANCHOR_NOTICE} Goal: review the code and find bugs.` },
+    ] } },
+  }
+  const injectedTool = makeLiveSession([toolWithInjection])
+  assert.equal(goalSurvivedOnSurface(injectedTool, 'review the code and find bugs'), false,
+    'anchor-notice blocks on tool results are skipped')
+  // A checkpoint message is the summarizer's own text: never evidence.
+  const checkpoint = {
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text: 'checkpoint: review the code and find bugs' }], source: { kind: 'compact-checkpoint' } } },
+  }
+  assert.equal(goalSurvivedOnSurface(makeLiveSession([checkpoint]), 'review the code and find bugs'), false,
+    'checkpoint text is not evidence of survival')
+  console.log('B2 goalSurvivedOnSurface skips own injections ok')
+}
+
+// B3: firstUserText never returns an anchor injection, not even as fallback.
+{
+  const { firstUserText } = await import('./anchor.js')
+  const { ANCHOR_NOTICE } = await import('./anchor.js')
+  const anchorOnly = makeLiveSession([{
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text: `${ANCHOR_NOTICE} Goal: paraphrased goal.` }], source: { kind: 'cognitex-anchor' } } },
+  }])
+  assert.equal(firstUserText(anchorOnly), null, 'anchor injection alone -> null, never the goal')
+  const mixed = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: `${ANCHOR_NOTICE} Goal: old injection.` }], source: { kind: 'cognitex-anchor' } } } },
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'the real goal' }] } } },
+  ])
+  assert.equal(firstUserText(mixed), 'the real goal', 'real human message wins over injections')
+  console.log('B3 firstUserText skips cognitex-anchor ok')
+}
+
+// B4: logCuratedMasks records hand-curated drops in the recall log.
+{
+  const { logCuratedMasks } = await import('./index.js')
+  const session = makeLiveSession([
+    { type: 'assistant/message', data: { message: { role: 'assistant', content: [
+      { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{"command":"find /"}' },
+    ] } } },
+    { type: 'tool/result', data: { message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'big output' }] } } },
+  ])
+  const log = new Map()
+  logCuratedMasks(log, session, [{ seq: 1, message: session.deriveEventMessage(session.eventAt(1)) }])
+  assert.deepEqual(log.get(1), { name: 'bash', count: 0, masked: true }, 'curated drop logged like a masked one')
+  console.log('B4 logCuratedMasks ok')
+}
+
+// B5: busyOnModel filters the display list down to what holds KV now.
+{
+  const { busyOnModel } = await import('./index.js')
+  const target = { provider: 'llamacpp', model: 'q' }
+  const chats = [
+    { id: 'me', busy: false, provider: 'llamacpp', model: 'q', usedTokens: 10 },
+    { id: 'other', busy: true, provider: 'llamacpp', model: 'q', usedTokens: 20 },
+    { id: 'elsewhere', busy: true, provider: 'llamacpp', model: 'r', usedTokens: 30 },
+  ]
+  assert.deepEqual(busyOnModel(chats, target).map(c => c.id), ['other'],
+    'idle self and other models excluded — tight math no longer counts idle self')
+  console.log('B5 busyOnModel ok')
+}
+
+// B8: anchor writes are atomic (no .tmp left behind) and the reaper also
+// reaps orphaned tmp files (B10 companion).
+{
+  const { writeAnchorFile, readAnchorFile } = await import('./anchor.js')
+  const { reapAnchorFiles, ANCHOR_MAX_AGE_MS } = await import('./index.js')
+  const dir = mkdtempSync(join(tmpdir(), 'cognitex-atomic-'))
+  const path = join(dir, 'session-x.md')
+  assert.equal(writeAnchorFile(path, '# Task anchor\n\n## Goal (verbatim — do not paraphrase)\nhi\n'), true)
+  assert.match(readAnchorFile(path), /Task anchor/, 'write + read round-trip')
+  const leftovers = readdirSync(dir).filter(f => f.includes('.tmp-'))
+  assert.deepEqual(leftovers, [], 'no temp file left behind')
+  // An orphaned tmp file from a crashed write is reaped like any stale file.
+  const orphan = join(dir, 'session-y.md.tmp-999')
+  writeFileSync(orphan, 'partial')
+  const now = Date.now()
+  const past = new Date(now - ANCHOR_MAX_AGE_MS - 60_000)
+  utimesSync(orphan, past, past)
+  assert.equal(reapAnchorFiles(dir, { now }), 1, 'stale tmp file reaped')
+  assert.ok(!existsSync(orphan), 'orphan tmp gone')
+  console.log('B8/B10 atomic anchor write + tmp reaping ok')
+}
+
+// B9: errorsCap survives a /g regex (no alternating-line skipping).
+{
+  const { capBashText } = await import('./reads.js')
+  // 200 lines, half errors; maxChars small enough that the errors-mode output
+  // (100 error lines + last 50) is the SMALLER cut and therefore the one
+  // capBashText returns.
+  const lines = []
+  for (let i = 0; i < 200; i += 1) lines.push(i % 2 === 0 ? `error line ${i}` : `noise line ${i}`)
+  const text = lines.join('\n')
+  const out = capBashText(text, 2000, '/tmp/g.txt', { mode: 'errors', patterns: /error/gi })
+  assert.ok(out !== undefined, 'capped')
+  const kept = (out.match(/error line \d+/g) ?? []).length
+  // All 100 error lines match the pattern; a /g regex used to skip every
+  // other one (lastIndex advances between .test() calls).
+  assert.equal(kept, 100, `all error lines kept, got ${kept}`)
+  console.log('B9 errorsCap /g-regex ok')
+}
+
+// B11: liveRecallIds ignores prose quotes of the recall phrase.
+{
+  const { liveRecallIds } = await import('./mask.js')
+  const { MASK_TAG, RECALL_HINT } = await import('./mask.js')
+  const quoting = makeLiveSession([
+    { type: 'assistant/message', data: { message: { role: 'assistant', content: [] } } },
+    { type: 'tool/result', data: { message: { role: 'tool', content: [
+      { type: 'text', text: `model output quoting: you could call recall_output with id "42" to get it back` },
+    ] } } },
+  ])
+  assert.deepEqual(liveRecallIds(quoting), [], 'a prose quote inflates nothing')
+  const real = makeLiveSession([toolResult('x'.repeat(5000)), step])
+  real.append('compaction/prune', { shadowedRange: { start: 0, end: 0 }, shadowedSeqs: [0], shadowedTokenCount: 100 })
+  real.append('tool/result', { message: { role: 'tool', content: [{ type: 'text', text: `${MASK_TAG} to save context (5,000 chars). ${RECALL_HINT}0" to get the full original back.]` }], source: { kind: 'cognitex' } } },
+    { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 }, sourceEventSeqs: [0] })
+  assert.deepEqual(liveRecallIds(real), ['0'], 'a real masked marker still lists')
+  console.log('B11 liveRecallIds prose-quote ok')
 }

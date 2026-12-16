@@ -30,9 +30,13 @@ export function scaledSummaryMaxTokens(contextWindow) {
  * 64k `project` runs: successful summaries ran median 3291 / p90 4832 / max
  * 5301 tokens (chars/4 estimate) — the ~5% headroom scaling (4096 at 64k)
  * truncated legitimate content. ~12% of the window, floor 4096, cap 16384,
- * covers p90 with margin at 60k+ while still leaving room inside the window
- * (headroom still bounds the summary call). Below 60k the result floors at
- * 4096; sub-60k windows are stress territory, not an optimization target.
+ * covers p90 with margin at 60k+ while still leaving room inside the window.
+ * Note: since the 2026-12-11 decoupling the summary OUTPUT cap can exceed the
+ * headroom — core's config.ts:76 only defaults `maxTokens` to `headroomTokens`,
+ * an explicit value wins — so at 64k this sets headroom 4096 but cap 7680. The
+ * trigger reserves the headroom; the summary call itself may use up to the cap.
+ * Below 60k the result floors at 4096; sub-60k windows are stress territory,
+ * not an optimization target.
  * @param {number | undefined} contextWindow
  */
 export function scaledSummaryCap(contextWindow) {

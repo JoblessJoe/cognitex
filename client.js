@@ -214,7 +214,10 @@ window.__ModuleLoader__.load({
     // Fields save through dsh's own config form; a missing key = default.
     const NS = 'cognitex'; // package name: keys the Plugins page slot
     const ENTRY = 'tool-compact-now'; // Host entry id (cordis.patch.yml): keys the config form
-    const D = { safe: 0.8, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
+    // Defaults MUST match the host (DEFAULT_SAFE_POINT_RATIO 0.65,
+    // HARD_BACKSTOP_RATIO 0.85, DEFAULT_BASH_MAX_CHARS 4000, ...), or the card
+    // shows numbers the host does not act on (REVIEW-2026-12-16 B6).
+    const D = { safe: 0.65, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
     const SCSS = `
 .scs{display:flex;flex-direction:column;gap:36px;width:100%;color:var(--dsw-alias-label-primary);font-size:16px}
 .scs-card{display:flex;flex-direction:column;gap:2px}
@@ -290,7 +293,7 @@ window.__ModuleLoader__.load({
           h('h3', { className: 'scs-h' }, 'When to compact'),
           h(Row, { label: 'Compact by itself', hint: '' },
             h(Toggle, { on: val('auto'), set: set('auto'), label: 'Compact by itself' })),
-          h(Row, { label: 'Threshold (% of window)', hint: 'Default 80' },
+          h(Row, { label: 'Threshold (% of window)', hint: 'Default 65' },
             h(Num, { value: val('safe'), min: 20, max: 95, unit: '%', set: set('safe'), disabled: !val('auto') })),
           h(Row, { label: 'Emergency compaction', hint: 'Any step, even mid-task' },
             h(Toggle, { on: val('hardOn'), set: set('hardOn'), label: 'Emergency compaction' })),
