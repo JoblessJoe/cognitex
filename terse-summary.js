@@ -107,6 +107,59 @@ export function installTerseSummarizer(ctx, enabled = true) {
   const state = { enabled }
   installed.set(llm, state)
   const original = llm.stream.bind(llm)
-  llm.stream = options => original(state.enabled ? swapTerseInstruction(options) : options)
+  llm.stream = options => {
+    if (state.enabled) noteCompactionRequest(options)
+    return original(state.enabled ? swapTerseInstruction(options) : options)
+  }
   return true
+}
+
+/**
+ * W10 canary (REVIEW-2026-12-16): if core ever rewords
+ * CORE_INSTRUCTION_MARKER, `swapTerseInstruction` silently stops matching and
+ * summaries quietly revert to the verbose instruction — no error, no log,
+ * same silent-death class as the agent/request hook (W1). Every compaction
+ * request that did NOT match the marker is counted; the plugin can ask
+ * `terseCanaryState()` whether the swap is still alive.
+ * @type {{ compactionRequests: number, unmatched: number, warned: boolean } | null}
+ */
+let canary = null
+export function terseCanaryState() {
+  if (!canary) canary = { compactionRequests: 0, unmatched: 0, warned: false }
+  return canary
+}
+
+function noteCompactionRequest(options) {
+  if (options === null || typeof options !== 'object' || options.purpose !== 'compaction') return
+  const state = terseCanaryState()
+  state.compactionRequests += 1
+  const messages = Array.isArray(options.messages) ? options.messages : []
+  const last = messages[messages.length - 1]
+  const text = last && typeof last === 'object'
+    ? (typeof last.content === 'string'
+        ? last.content
+        : Array.isArray(last.content) ? last.content.filter(b => b?.type === 'text').map(b => b.text).join('') : '')
+    : ''
+  if (!text.startsWith(CORE_INSTRUCTION_MARKER)) state.unmatched += 1
+}
+
+/**
+ * W10: the one-line check the plugin calls from its pre-step housekeeping —
+ * warn ONCE when compaction requests are flowing but none matched the marker
+ * (the instruction text changed upstream and the terse swap is dead).
+ * Pure; index.js wires the warn. `readState` is injectable for tests.
+ * @param {{ threshold?: number, warn: () => void, readState?: () => { compactionRequests: number, unmatched: number, warned: boolean } }} deps
+ * @returns {boolean} true when the warning was just emitted.
+ */
+export function createTerseCanary({ threshold = 4, warn, readState = terseCanaryState }) {
+  return {
+    check() {
+      const state = readState()
+      if (state.warned || state.compactionRequests < threshold) return false
+      if (state.unmatched < state.compactionRequests) return false // some matched: alive
+      state.warned = true
+      warn()
+      return true
+    },
+  }
 }
