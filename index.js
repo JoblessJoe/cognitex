@@ -28,16 +28,16 @@ import {
   parseAnchorSections, renderAnchorFile, renderAnchorInjection, readAnchorFile,
   sectionBody, writeAnchorFile, SEC_GOAL, ANCHOR_NOTICE,
 } from './anchor.js'
-import { apply as applyLoopGuard } from './loop-guard.js'
+import { apply as applyLoopGuard, createGuardRegistry } from './loop-guard.js'
 import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
 import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, scaledSummaryMaxTokens, scaledSummaryCap, tunedConfig } from './engine-tune.js'
-import { installTerseSummarizer } from './terse-summary.js'
+import { installTerseSummarizer, createTerseCanary } from './terse-summary.js'
 import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, supersededReads, toolCallsById, toolNameForCalls, DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './reads.js'
-import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
+import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking, loadRecallLogSnapshot, saveRecallLogSnapshot } from './adaptive.js'
 import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { parseSeq, recallToolOutput } from './recall.js'
 import { NUDGE_DEFAULTS, nextNudge } from './nudge.js'
@@ -339,7 +339,10 @@ let reapedAnchorDirs = false
  */
 export function apply(ctx, config = {}) {
   // Live settings: a volatile edit remounts the body with fresh values, no dsh restart.
-  // ponytail: per-chat state (shared-pool registry, adaptive stats) resets on a settings change.
+  // Per-agent state (chats, loop-guard strikes, stall trackers, nudge levels,
+  // recall log, safe-point flags) is module-scoped and survives the remount
+  // (REVIEW-2026-12-16 W13); only per-mount bookkeeping like the assembly-size
+  // log report resets.
   let live
   let mounted
   const mount = () => {
@@ -354,11 +357,47 @@ export function apply(ctx, config = {}) {
   ctx.on('loader/volatile-update', mount)
 }
 
+// ---- module-scoped per-agent / per-process state (REVIEW-2026-12-16 W13) ---
+// A volatile settings edit remounts body() (dispose + re-apply). Everything
+// below lives OUTSIDE body() so it survives that remount: loop-guard strikes,
+// the stall tracker, nudge levels, the atSafePoint flags, the recall log and
+// the live-chats registry no longer reset mid-run. Keyed by agent object /
+// session id; WeakMap/WeakSet so closed agents are collected as before.
+// The recall log is ALSO snapshotted to disk (adaptive.js) so the adaptive
+// policy survives a full process restart (F2).
+const chats = new Map() // session id -> { ref: WeakRef<agent>, busy }
+const anchorState = new WeakMap() // agent -> { step, lastPercent, compactedFlag, goalFragment, stall, lastInjectStep, lastStallInject, lastCompleted }
+const warnedHeadroom = new WeakMap() // compaction service -> Set<contextWindow>
+const lastCompleted = new WeakMap() // agent -> last todo_write completed count
+const atSafePoint = new WeakSet() // agents with a pending safe boundary
+const nudgeState = new WeakMap() // agent -> { level, done }
+const recallLog = new Map() // seq -> { name, count, masked } — the adaptive policy's only state
+const guardRegistry = createGuardRegistry() // loop-guard state, recreated on config change
+
+// Seed the recall log from the persisted snapshot once per process (F2). A
+// corrupt/missing file simply starts fresh (loadRecallLogSnapshot never
+// throws). Seq collisions across sessions are harmless: a session only ever
+// recalls ids it masked itself, and masking that seq overwrites any stale row.
+for (const entry of loadRecallLogSnapshot()) {
+  if (!recallLog.has(entry.seq)) recallLog.set(entry.seq, { name: entry.name, count: entry.count, masked: entry.masked })
+}
+
+/** Throttled recall-log snapshot save (F2). Forced on every masking batch. */
+let lastRecallLogSave = 0
+function saveRecallLogSnapshotThrottled(force = false) {
+  const now = Date.now()
+  if (!force && now - lastRecallLogSave < RECALL_LOG_SAVE_THROTTLE_MS) return
+  lastRecallLogSave = now
+  saveRecallLogSnapshot([...recallLog.values()])
+}
+/** Min ms between two throttled snapshot saves. */
+const RECALL_LOG_SAVE_THROTTLE_MS = 5_000
+
 function body(ctx, config) {
   // --- 0. shared KV pool (see shared-pool.js) -----------------------------
   // Every chat and subagent in this process, by session id, and whether it is
   // running. WeakRef: a closed chat's session can still be garbage-collected.
-  const chats = new Map()
+  // (`chats` is module-scoped — W13 — so it survives a settings remount.)
   ctx.on('agent/status', ({ status, agent }, next) => {
     const id = agent?.session?.id
     if (id) {
@@ -592,6 +631,7 @@ function body(ctx, config) {
         // pruneRecallLog's eviction longest (LRU).
         recallLog.delete(seq)
         recallLog.set(seq, { ...entry, count: entry.count + 1 })
+        saveRecallLogSnapshotThrottled()
       }
       return result
     },
@@ -655,10 +695,9 @@ function body(ctx, config) {
   }
   const mask = config.mask === false ? false : { ...MASK_DEFAULTS, ...(config.mask ?? {}) }
   const adaptive = parseAdaptiveConfig(config.adaptive)
-  // T6: in-memory recall log, one entry per masked id (seq -> { name, count,
-  // masked }). The only state the adaptive policy uses; a process restart resets
-  // it, which is intended (the policy simply re-learns from scratch).
-  const recallLog = new Map()
+  // T6: the recall log (module-scoped, W13) — one entry per masked id
+  // (seq -> { name, count, masked }). The only state the adaptive policy
+  // uses; now snapshotted to disk (F2), so it survives remounts AND restarts.
   const maxOutputTokens = config.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS
   if (maxOutputTokens !== false && !(Number.isInteger(maxOutputTokens) && maxOutputTokens > 0)) {
     throw new Error(`cognitex: maxOutputTokens must be a positive integer, or false (got ${maxOutputTokens})`)
@@ -736,10 +775,9 @@ function body(ctx, config) {
       throw new Error('cognitex: anchor.dir must be a non-empty string')
     }
   }
-  // Per-agent anchor state: last step, last seen usage percent (to spot a
-  // compaction by its drop), the verbatim goal fragment (to verify a summary
-  // kept it), the stall tracker, and injection bookkeeping.
-  const anchorState = new WeakMap()
+  // Per-agent anchor state (module-scoped, W13): last step, last seen usage
+  // percent (to spot a compaction by its drop), the verbatim goal fragment (to
+  // verify a summary kept it), the stall tracker, and injection bookkeeping.
   // Hooks filled in by the anchor section below (no-ops when anchor is off):
   // `tick(agent, step, isBoundary)` per pre-step; `compacted(agent)` after any
   // compaction so the next pre-step re-injects the anchor.
@@ -773,7 +811,7 @@ function body(ctx, config) {
   }
 
   // --- 2. diagnosis (see headroom.js): only fires when the tune is off ----
-  const warnedHeadroom = new WeakMap()
+  // (`warnedHeadroom` is module-scoped — W13.)
   function diagnose(compaction, agent, contextWindow) {
     const seen = warnedHeadroom.get(compaction) ?? new Set()
     if (seen.has(contextWindow)) return
@@ -839,6 +877,8 @@ function body(ctx, config) {
         if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true })
       }
       pruneRecallLog(recallLog)
+      // A masking batch is rare and worth a snapshot regardless of throttle (F2).
+      saveRecallLogSnapshotThrottled(true)
       info(`cognitex: hid ${result.masked} old tool outputs (~${result.tokensSaved} tokens); recall_output brings them back`)
     }
     return result
@@ -900,6 +940,8 @@ function body(ctx, config) {
       // curate fires exactly when the model judges output consumed, the
       // strongest "safe to mask" signal there is (REVIEW-2026-12-16 B4).
       logCuratedMasks(recallLog, session, toDrop)
+      // Hand-curated drops are worth a snapshot regardless of throttle (F2).
+      saveRecallLogSnapshotThrottled(true)
       info(`cognitex: curate hid ${result.masked} tool output(s) (~${result.tokensSaved} tokens); recall_output brings them back`)
     }
     return {
@@ -939,6 +981,14 @@ function body(ctx, config) {
       }
     })
   }
+
+  // W10 canary (REVIEW-2026-12-16): same silent-death insurance as the cap
+  // canary above — if core rewords the compaction instruction marker, the
+  // terse swap stops matching and summaries quietly revert to verbose. Warn
+  // once when compaction requests flow but none matched the marker.
+  const terseCanary = createTerseCanary({
+    warn: () => warn('cognitex: compaction requests are flowing but none carried the known compaction instruction marker — the terse-summary swap is INACTIVE (core reworded the instruction?). Summaries will use the verbose core instruction until this is updated.'),
+  })
 
   // --- 5. bash cap (see reads.js) -----------------------------------------
   // v0.5.0: caps bash/job_output only. `read` results are left to dsh's own
@@ -992,9 +1042,7 @@ function body(ctx, config) {
   // output first; summarize only if that was not enough. History is rewritten
   // ONLY at these moments, so the KV prefix cache is invalidated at most once
   // per compaction — never mid-turn by per-step masking. Core's own trigger
-  // stays the backstop.
-  const lastCompleted = new WeakMap()
-  const atSafePoint = new WeakSet()
+  // stays the backstop. (`lastCompleted`/`atSafePoint` are module-scoped — W13.)
 
   // A todo item flipping to completed marks a mid-turn safe boundary.
   if (config.safePointBoundaries?.todo !== false) {
@@ -1188,7 +1236,7 @@ function body(ctx, config) {
   // change (which remounts body()) disposes and re-registers them cleanly.
   if (config.loopGuard !== false) {
     try {
-      applyLoopGuard(ctx, config.loopGuard ?? {})
+      applyLoopGuard(ctx, config.loopGuard ?? {}, guardRegistry)
     } catch (error) {
       warn(`cognitex: loop guard failed to start: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -1201,7 +1249,7 @@ function body(ctx, config) {
     if (!(n.threshold > 0 && n.threshold < 1 && n.within > 0 && n.within < n.threshold && n.step > 0)) {
       throw new Error('cognitex: nudge needs 0 < threshold < 1, 0 < within < threshold, step > 0')
     }
-    const nudgeState = new WeakMap()
+    // (`nudgeState` is module-scoped — W13 — so nudge levels survive remounts.)
     ctx.on('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
       try {
@@ -1245,6 +1293,7 @@ function body(ctx, config) {
       // (idempotent per service via the WeakMap in terse-summary.js; carries
       // the live enabled flag so a `terseSummary: false` remount sticks).
       installTerseSummarizer(ctx, config.terseSummary !== false)
+      terseCanary.check()
     } catch (error) {
       warn(`cognitex: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
     }

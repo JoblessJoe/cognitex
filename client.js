@@ -38,6 +38,11 @@ window.__ModuleLoader__.load({
     try { createPortal = require('react-dom').createPortal; } catch (e) { /* falls back to inline panel */ }
 
     const POLL_MS = 3000;
+    // W12 (REVIEW-2026-12-16): polling pauses entirely while the tab is
+    // hidden, and slows down while the panel is closed (the ring still needs
+    // fresh-ish data, but not every 3 s). N open chats stop hammering the
+    // host route with 3 s polls each.
+    const POLL_MS_IDLE = 15000;
     const RADIUS = 5.5;
     const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
@@ -141,13 +146,20 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!sessionId) return undefined;
         let alive = true;
+        let timer = null;
         const poll = () => fetch('/cognitex/window?session=' + encodeURIComponent(sessionId))
           .then(r => r.json()).then(d => { if (alive) setShare(d && d.pool ? d : null); })
           .catch(() => {});
-        poll();
-        const timer = setInterval(poll, POLL_MS);
-        return () => { alive = false; clearInterval(timer); };
-      }, [sessionId]);
+        // W12: no polling at all while the tab is hidden; 3 s with the panel
+        // open, 15 s with it closed.
+        const period = open ? POLL_MS : POLL_MS_IDLE;
+        const start = () => { if (timer === null && !document.hidden) { poll(); timer = setInterval(poll, period); } };
+        const stop = () => { if (timer !== null) { clearInterval(timer); timer = null; } };
+        const onVisibility = () => { if (document.hidden) stop(); else start(); };
+        start();
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => { alive = false; stop(); document.removeEventListener('visibilitychange', onVisibility); };
+      }, [sessionId, open]);
 
       const used = pressure && (pressure.projectedTokens !== undefined ? pressure.projectedTokens : pressure.pressureTokens);
       const window = share ? share.contextWindow : pressure && pressure.contextWindow;

@@ -1627,3 +1627,135 @@ console.log('anchor research-gap tests ok')
   assert.deepEqual(liveRecallIds(real), ['0'], 'a real masked marker still lists')
   console.log('B11 liveRecallIds prose-quote ok')
 }
+
+// ---- REVIEW-2026-12-16 Phase 2 regression tests ---------------------------
+
+// W10: terse-summary canary — warns once when compaction requests flow but
+// none matched the marker; stays quiet while some match.
+{
+  const { createTerseCanary } = await import('./terse-summary.js')
+  const state = { compactionRequests: 0, unmatched: 0, warned: false }
+  let warns = 0
+  const canary = createTerseCanary({ threshold: 3, warn: () => { warns += 1 }, readState: () => state })
+  assert.equal(canary.check(), false, 'below threshold: quiet')
+  state.compactionRequests = 3; state.unmatched = 1
+  assert.equal(canary.check(), false, 'some matched: swap alive, quiet')
+  state.unmatched = 3
+  assert.equal(canary.check(), true, 'all unmatched: warn')
+  assert.equal(warns, 1)
+  assert.equal(canary.check(), false, 'warn only once')
+  // The wrapper chain counts: a compaction request with the wrong marker
+  // bumps the module canary; the right marker does not.
+  const { installTerseSummarizer, terseCanaryState, CORE_INSTRUCTION_MARKER } = await import('./terse-summary.js')
+  const before = { ...terseCanaryState() }
+  const seen = []
+  const llm = { stream: options => { seen.push(options); return 'ok' } }
+  installTerseSummarizer({ get: () => llm }, true)
+  llm.stream({ purpose: 'compaction', messages: [{ role: 'user', content: 'some reworded instruction' }] })
+  llm.stream({ purpose: 'compaction', messages: [{ role: 'user', content: CORE_INSTRUCTION_MARKER + ' rest' }] })
+  llm.stream({ purpose: 'chat', messages: [{ role: 'user', content: 'hi' }] })
+  const cs = terseCanaryState()
+  // The canary state is a process singleton (other tests stream through it
+  // too), so assert the DELTA this block produced.
+  assert.equal(cs.compactionRequests - before.compactionRequests, 2, 'only compaction-purpose requests counted')
+  assert.equal(cs.unmatched - before.unmatched, 1, 'only the non-matching one counted as unmatched')
+  console.log('W10 terse canary ok')
+}
+
+// W13: the guard registry survives a remount (same registry, new ctx) —
+// strikes accumulated before a settings change still deny after it.
+{
+  const { createGuardRegistry, apply } = await import('./loop-guard.js')
+  const fakeCtx = () => {
+    const handlers = {}
+    return {
+      on(event, fn) { (handlers[event] ??= []).push(fn) },
+      async pre(agent, name, args) {
+        let decision
+        for (const h of handlers['tools/pre-execute'] ?? []) {
+          decision = await h({ agent, name, arguments: args }, async () => ({ kind: 'accept' }))
+        }
+        return decision
+      },
+    }
+  }
+  const registry = createGuardRegistry()
+  const agent = {}
+  const opts = { warnOn: 2, denyOn: 3, errorRepeats: 3, window: 15, alternationMin: 4 }
+  const ctxA = fakeCtx()
+  apply(ctxA, opts, registry)
+  await ctxA.pre(agent, 'grep', { pattern: 'x' }) // strike 1
+  await ctxA.pre(agent, 'grep', { pattern: 'x' }) // strike 2 (warn)
+  // Settings remount: new plugin body (new ctx), SAME module registry.
+  const ctxB = fakeCtx()
+  apply(ctxB, opts, registry)
+  const decision = await ctxB.pre(agent, 'grep', { pattern: 'x' }) // strike 3
+  assert.equal(decision?.kind, 'deny', 'deny survives the remount (W13)')
+  // A CONFIG change recreates guards: fresh strikes under the new policy.
+  const ctxC = fakeCtx()
+  apply(ctxC, { ...opts, warnOn: 9, denyOn: 9 }, registry)
+  const after = await ctxC.pre(agent, 'grep', { pattern: 'x' })
+  assert.notEqual(after?.kind, 'deny', 'config change resets guard state')
+  console.log('W13 guard registry survives remount ok')
+}
+
+// W11: a successful call to a tool soft-clears that tool's dead keys (and
+// failure tallies); other tools' dead keys stay dead.
+{
+  const { createLoopGuard } = await import('./loop-guard.js')
+  const g = createLoopGuard({ errorRepeats: 2 })
+  const deadCall = { command: 'cat missing.txt' }
+  g.observe('bash', deadCall); g.reportResult('bash', deadCall, true)
+  g.observe('bash', deadCall); g.reportResult('bash', deadCall, true)
+  assert.equal(g.observe('bash', deadCall).action, 'deny', 'dead after 2 failures')
+  // The environment gets fixed by a DIFFERENT, successful bash call...
+  g.observe('bash', { command: 'mkdir foo' }); g.reportResult('bash', { command: 'mkdir foo' }, false)
+  assert.notEqual(g.observe('bash', deadCall).action, 'deny', 'soft clear: same-tool success frees the dead key')
+  // ...but another tool's dead key stays dead.
+  const g2 = createLoopGuard({ errorRepeats: 2 })
+  const deadGrep = { pattern: 'nope' }
+  g2.observe('grep', deadGrep); g2.reportResult('grep', deadGrep, true)
+  g2.observe('grep', deadGrep); g2.reportResult('grep', deadGrep, true)
+  g2.observe('bash', { command: 'ok' }); g2.reportResult('bash', { command: 'ok' }, false)
+  assert.equal(g2.observe('grep', deadGrep).action, 'deny', 'other tool dead keys unaffected')
+  console.log('W11 soft dead-clear ok')
+}
+
+// F2: recall-log snapshot round-trips; corrupt/wrong-shape files start fresh.
+{
+  const { loadRecallLogSnapshot, saveRecallLogSnapshot } = await import('./adaptive.js')
+  const dir = mkdtempSync(join(tmpdir(), 'cognitex-snap-'))
+  const path = join(dir, 'recall-log.json')
+  const entries = [
+    { seq: 5, name: 'bash', count: 2, masked: true },
+    { seq: 7, name: 'read', count: 0, masked: true },
+  ]
+  assert.equal(saveRecallLogSnapshot(entries, path), true, 'save ok')
+  assert.deepEqual(loadRecallLogSnapshot(path), entries, 'round-trip')
+  assert.deepEqual(readdirSync(dir).filter(f => f.includes('.tmp-')), [], 'no tmp left behind')
+  // Entries without a name are skipped on save (policy needs the class).
+  assert.equal(saveRecallLogSnapshot([{ seq: 1, count: 0 }], path), true)
+  assert.deepEqual(loadRecallLogSnapshot(path), [], 'nameless entries dropped')
+  writeFileSync(path, '{not json')
+  assert.deepEqual(loadRecallLogSnapshot(path), [], 'corrupt file -> fresh start')
+  writeFileSync(path, JSON.stringify({ version: 2, entries }))
+  assert.deepEqual(loadRecallLogSnapshot(path), [], 'wrong version -> fresh start')
+  writeFileSync(path, JSON.stringify({ version: 1, entries: [{ seq: 'x' }, null, { seq: 9, name: 'bash', count: -3, masked: true }] }))
+  assert.deepEqual(loadRecallLogSnapshot(path), [{ seq: 9, name: 'bash', count: 0, masked: true }], 'bad rows skipped, count clamped')
+  console.log('F2 recall-log snapshot ok')
+}
+
+// maskingFromStats (used for the merge path) agrees with adaptiveMasking.
+{
+  const { adaptiveMasking, maskingFromStats, recallClassStats } = await import('./adaptive.js')
+  const entries = [
+    { name: 'bash', count: 0, masked: true },
+    { name: 'bash', count: 0, masked: true },
+    { name: 'bash', count: 0, masked: true },
+    { name: 'read', count: 3, masked: true },
+    { name: 'read', count: 0, masked: true },
+    { name: 'read', count: 0, masked: true },
+  ]
+  assert.deepEqual(maskingFromStats(recallClassStats(entries)), adaptiveMasking(entries), 'stats path == entries path')
+  console.log('maskingFromStats equivalence ok')
+}
