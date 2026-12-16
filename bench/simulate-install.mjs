@@ -251,6 +251,23 @@ const makeRes = () => {
     assert.equal(body.config.hard, 0.85)
     assert.equal(body.config.reply, 16384)
   })
+  // Pool-error path (review 2026-12-16, post-live-test): a session whose
+  // pool query throws must STILL get the config — the old bare `body = {}`
+  // in the catch silently re-killed F4 on any pool error.
+  const boomAgent = {
+    session: {
+      id: 'pool-boom', seq: 2, header: {},
+      requestContext: () => { throw new Error('boom') },
+    },
+  }
+  await fire('agent/status', { status: 'running', agent: boomAgent })
+  const res3 = makeRes()
+  await windowRoute.handler({ url: '/cognitex/window?session=pool-boom' }, res3)
+  check('window route keeps the config when the pool query throws', () => {
+    assert.equal(res3.statusCode, 200)
+    const body = JSON.parse(res3.body)
+    assert.equal(body.config.safe, 0.65, 'config survives a pool-share failure')
+  })
 }
 delete services.connection
 
