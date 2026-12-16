@@ -211,9 +211,10 @@ const WHY_TEMPLATE =
  * @param {{content:string,status:string}[] | null} p.todos
  * @param {number} p.step - current step number.
  * @param {number} p.now - epoch ms.
+ * @param {string} [p.lineage] - parent session id (subagents only; F7).
  * @param {number} [p.percentUsed] - context usage percent, for the Updated line.
  */
-export function renderAnchorFile({ existing, goalText, todos, step, now, percentUsed }) {
+export function renderAnchorFile({ existing, goalText, todos, step, now, lineage, percentUsed }) {
   const { preamble, sections } = parseAnchorSections(existing)
   const get = name => sectionBody(sections, name)
 
@@ -245,7 +246,15 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, percent
   const out = []
   // The preamble may carry a stale "# Task anchor" heading from a previous
   // render; drop it so re-renders never stack duplicate headings.
-  const preambleBody = preamble.replaceAll(/^#\s*Task anchor\s*$/gm, '').trim()
+  let preambleBody = preamble.replaceAll(/^#\s*Task anchor\s*$/gm, '').trim()
+  // F7: subagent lineage — a `- parent session: <id>` line in the preamble
+  // (so it survives every re-render). Set on scaffold; never changed after.
+  if (lineage) {
+    const line = `- parent session: ${lineage}`
+    preambleBody = preambleBody
+      ? preambleBody.replace(/^- parent session: \S+$/m, line) || `${preambleBody}\n${line}`
+      : line
+  }
   if (preambleBody) out.push(preambleBody, '')
   out.push(`# Task anchor`, '')
   pushSection(out, SEC_GOAL, goal || '_(unavailable)_')
@@ -259,6 +268,38 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, percent
 
 function pushSection(out, name, body) {
   out.push(`## ${name}`, body.trim(), '')
+}
+
+/**
+ * Replace (or append) ONE section's body in an anchor file's text, keeping
+ * every other section byte-identical and the canonical order. The Goal section
+ * is refused here — it stays plugin-written and verbatim (the model may not
+ * paraphrase its own goal; that is the failure the anchor exists to prevent).
+ * Pure; used by the `anchor_update` tool (REVIEW-2026-12-16 F1). Unknown
+ * section names are refused too, so the file's shape can never drift.
+ * @param {string} text - the current anchor file text.
+ * @param {string} name - one of SEC_WHY / SEC_SUCCESS / SEC_DECISIONS.
+ * @param {string} body - the new section body (trimmed; may be '').
+ * @returns {{ ok: true, text: string } | { ok: false, reason: string }}
+ */
+export function replaceAnchorSection(text, name, body) {
+  const editable = new Set([SEC_WHY, SEC_SUCCESS, SEC_DECISIONS])
+  if (!editable.has(name)) {
+    return { ok: false, reason: `"${name}" is not an editable section; editable: ${[...editable].map(s => `"${s}"`).join(', ')}. The Goal section is verbatim and plugin-managed.` }
+  }
+  const { preamble, sections } = parseAnchorSections(text)
+  if (!sections.some(s => s.name === name)) {
+    return { ok: false, reason: `section "${name}" is not present in the anchor file` }
+  }
+  const out = []
+  const preambleBody = preamble.replaceAll(/^#\s*Task anchor\s*$/gm, '').trim()
+  if (preambleBody) out.push(preambleBody, '')
+  out.push(`# Task anchor`, '')
+  for (const section of SECTION_ORDER) {
+    const value = section === name ? String(body).trim() : sectionBody(sections, section)
+    pushSection(out, section, value ?? '')
+  }
+  return { ok: true, text: out.join('\n') + '\n' }
 }
 
 function deriveSuccess(todos) {

@@ -226,10 +226,17 @@ window.__ModuleLoader__.load({
     // Fields save through dsh's own config form; a missing key = default.
     const NS = 'cognitex'; // package name: keys the Plugins page slot
     const ENTRY = 'tool-compact-now'; // Host entry id (cordis.patch.yml): keys the config form
-    // Defaults MUST match the host (DEFAULT_SAFE_POINT_RATIO 0.65,
-    // HARD_BACKSTOP_RATIO 0.85, DEFAULT_BASH_MAX_CHARS 4000, ...), or the card
-    // shows numbers the host does not act on (REVIEW-2026-12-16 B6).
+    // Fallback defaults, used only until the host tells us the effective ones
+    // (F4: /cognitex/window now serves `config`, so these can never drift from
+    // the host for long — and they match it today: REVIEW-2026-12-16 B6).
     const D = { safe: 0.65, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
+    // Effective defaults served by the host route (F4). null = not loaded yet
+    // (or the route is unavailable) -> fall back to D.
+    let effective = null;
+    fetch('/cognitex/window')
+      .then(r => r.json())
+      .then(d => { if (d && d.config) effective = d.config; })
+      .catch(() => {});
     const SCSS = `
 .scs{display:flex;flex-direction:column;gap:36px;width:100%;color:var(--dsw-alias-label-primary);font-size:16px}
 .scs-card{display:flex;flex-direction:column;gap:2px}
@@ -267,12 +274,15 @@ window.__ModuleLoader__.load({
       const snap = React.useSyncExternalStore(fn => form.subscribe(fn), () => form.getSnapshot());
       const v = (snap && snap.value) || {};
       // Draft of the flat values the card edits; null = untouched.
+      // F4: host-served effective values win over the local fallbacks, so the
+      // card can never show numbers the host does not act on.
+      const E = effective || D;
       const live = {
-        auto: v.safePointRatio !== false, safe: Math.round((typeof v.safePointRatio === 'number' ? v.safePointRatio : D.safe) * 100),
-        hardOn: v.hardRatio !== false, hard: Math.round((typeof v.hardRatio === 'number' ? v.hardRatio : D.hard) * 100),
-        nudge: v.nudge !== false, within: Math.round(((v.nudge && v.nudge.within) || D.within) * 100), step: Math.round(((v.nudge && v.nudge.step) || D.step) * 100),
-        mask: v.mask !== false, after: (v.mask && v.mask.afterSteps) || D.after, minChars: (v.mask && v.mask.minChars) || D.minChars,
-        bashOn: v.bashMaxChars !== false, bash: typeof v.bashMaxChars === 'number' ? v.bashMaxChars : D.bash,
+        auto: v.safePointRatio !== false, safe: Math.round((typeof v.safePointRatio === 'number' ? v.safePointRatio : E.safe) * 100),
+        hardOn: v.hardRatio !== false, hard: Math.round((typeof v.hardRatio === 'number' ? v.hardRatio : E.hard) * 100),
+        nudge: v.nudge !== false, within: Math.round(((v.nudge && v.nudge.within) || E.within) * 100), step: Math.round(((v.nudge && v.nudge.step) || E.step) * 100),
+        mask: v.mask !== false, after: (v.mask && v.mask.afterSteps) || E.after, minChars: (v.mask && v.mask.minChars) || E.minChars,
+        bashOn: v.bashMaxChars !== false, bash: typeof v.bashMaxChars === 'number' ? v.bashMaxChars : E.bash,
         hints: v.summaryHints !== false, adaptive: v.adaptive !== false,
       };
       const [draft, setDraft] = React.useState({});
@@ -289,7 +299,7 @@ window.__ModuleLoader__.load({
           const ops = [
             ['safePointRatio', g('auto') ? safe : false],
             ['hardRatio', g('hardOn') ? g('hard') / 100 : false],
-            ['nudge', g('nudge') ? { threshold: g('auto') ? safe : D.safe, within: g('within') / 100, step: g('step') / 100 } : false],
+            ['nudge', g('nudge') ? { threshold: g('auto') ? safe : ((E.nudgeThreshold !== undefined ? E.nudgeThreshold : D.safe)), within: g('within') / 100, step: g('step') / 100 } : false],
             ['mask', g('mask') ? Object.assign({}, v.mask && typeof v.mask === 'object' ? v.mask : {}, { afterSteps: g('after'), minChars: g('minChars') }) : false],
             ['bashMaxChars', g('bashOn') ? g('bash') : false],
             ['summaryHints', g('hints')],
