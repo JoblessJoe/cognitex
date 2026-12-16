@@ -511,7 +511,10 @@ function body(ctx, config) {
           }
         }
       } catch {
-        body = {}
+        // Never serve a partial body — but KEEP the session-independent
+        // config even if the pool/usage queries below threw (review 2026-12-16:
+        // a bare `body = {}` here silently re-killed F4 on any pool error).
+        body = { config: effectiveConfig(config) }
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify(body))
