@@ -38,6 +38,11 @@ window.__ModuleLoader__.load({
     try { createPortal = require('react-dom').createPortal; } catch (e) { /* falls back to inline panel */ }
 
     const POLL_MS = 3000;
+    // W12 (REVIEW-2026-12-16): polling pauses entirely while the tab is
+    // hidden, and slows down while the panel is closed (the ring still needs
+    // fresh-ish data, but not every 3 s). N open chats stop hammering the
+    // host route with 3 s polls each.
+    const POLL_MS_IDLE = 15000;
     const RADIUS = 5.5;
     const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
@@ -141,13 +146,20 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!sessionId) return undefined;
         let alive = true;
+        let timer = null;
         const poll = () => fetch('/cognitex/window?session=' + encodeURIComponent(sessionId))
           .then(r => r.json()).then(d => { if (alive) setShare(d && d.pool ? d : null); })
           .catch(() => {});
-        poll();
-        const timer = setInterval(poll, POLL_MS);
-        return () => { alive = false; clearInterval(timer); };
-      }, [sessionId]);
+        // W12: no polling at all while the tab is hidden; 3 s with the panel
+        // open, 15 s with it closed.
+        const period = open ? POLL_MS : POLL_MS_IDLE;
+        const start = () => { if (timer === null && !document.hidden) { poll(); timer = setInterval(poll, period); } };
+        const stop = () => { if (timer !== null) { clearInterval(timer); timer = null; } };
+        const onVisibility = () => { if (document.hidden) stop(); else start(); };
+        start();
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => { alive = false; stop(); document.removeEventListener('visibilitychange', onVisibility); };
+      }, [sessionId, open]);
 
       const used = pressure && (pressure.projectedTokens !== undefined ? pressure.projectedTokens : pressure.pressureTokens);
       const window = share ? share.contextWindow : pressure && pressure.contextWindow;
@@ -214,7 +226,21 @@ window.__ModuleLoader__.load({
     // Fields save through dsh's own config form; a missing key = default.
     const NS = 'cognitex'; // package name: keys the Plugins page slot
     const ENTRY = 'tool-compact-now'; // Host entry id (cordis.patch.yml): keys the config form
-    const D = { safe: 0.8, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
+    // Fallback defaults, used only until the host tells us the effective ones
+    // (F4: /cognitex/window now serves `config`, so these can never drift from
+    // the host for long — and they match it today: REVIEW-2026-12-16 B6).
+    const D = { safe: 0.65, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
+    // Effective defaults served by the host route (F4). null = not loaded yet
+    // (or the route is unavailable) -> fall back to D. Retried twice with a
+    // delay: a failed first fetch (server not ready at bundle load) would
+    // otherwise pin the card to the fallbacks for the whole page lifetime.
+    let effective = null;
+    const loadEffective = attempt => fetch('/cognitex/window')
+      .then(r => r.json())
+      .then(d => { if (d && d.config) effective = d.config; })
+      .catch(() => {})
+      .then(() => { if (!effective && attempt < 2) setTimeout(() => loadEffective(attempt + 1), 3000); });
+    loadEffective(0);
     const SCSS = `
 .scs{display:flex;flex-direction:column;gap:36px;width:100%;color:var(--dsw-alias-label-primary);font-size:16px}
 .scs-card{display:flex;flex-direction:column;gap:2px}
@@ -252,12 +278,15 @@ window.__ModuleLoader__.load({
       const snap = React.useSyncExternalStore(fn => form.subscribe(fn), () => form.getSnapshot());
       const v = (snap && snap.value) || {};
       // Draft of the flat values the card edits; null = untouched.
+      // F4: host-served effective values win over the local fallbacks, so the
+      // card can never show numbers the host does not act on.
+      const E = effective || D;
       const live = {
-        auto: v.safePointRatio !== false, safe: Math.round((typeof v.safePointRatio === 'number' ? v.safePointRatio : D.safe) * 100),
-        hardOn: v.hardRatio !== false, hard: Math.round((typeof v.hardRatio === 'number' ? v.hardRatio : D.hard) * 100),
-        nudge: v.nudge !== false, within: Math.round(((v.nudge && v.nudge.within) || D.within) * 100), step: Math.round(((v.nudge && v.nudge.step) || D.step) * 100),
-        mask: v.mask !== false, after: (v.mask && v.mask.afterSteps) || D.after, minChars: (v.mask && v.mask.minChars) || D.minChars,
-        bashOn: v.bashMaxChars !== false, bash: typeof v.bashMaxChars === 'number' ? v.bashMaxChars : D.bash,
+        auto: v.safePointRatio !== false, safe: Math.round((typeof v.safePointRatio === 'number' ? v.safePointRatio : E.safe) * 100),
+        hardOn: v.hardRatio !== false, hard: Math.round((typeof v.hardRatio === 'number' ? v.hardRatio : E.hard) * 100),
+        nudge: v.nudge !== false, within: Math.round(((v.nudge && v.nudge.within) || E.within) * 100), step: Math.round(((v.nudge && v.nudge.step) || E.step) * 100),
+        mask: v.mask !== false, after: (v.mask && v.mask.afterSteps) || E.after, minChars: (v.mask && v.mask.minChars) || E.minChars,
+        bashOn: v.bashMaxChars !== false, bash: typeof v.bashMaxChars === 'number' ? v.bashMaxChars : E.bash,
         hints: v.summaryHints !== false, adaptive: v.adaptive !== false,
       };
       const [draft, setDraft] = React.useState({});
@@ -274,7 +303,7 @@ window.__ModuleLoader__.load({
           const ops = [
             ['safePointRatio', g('auto') ? safe : false],
             ['hardRatio', g('hardOn') ? g('hard') / 100 : false],
-            ['nudge', g('nudge') ? { threshold: g('auto') ? safe : D.safe, within: g('within') / 100, step: g('step') / 100 } : false],
+            ['nudge', g('nudge') ? { threshold: g('auto') ? safe : ((E.nudgeThreshold !== undefined ? E.nudgeThreshold : D.safe)), within: g('within') / 100, step: g('step') / 100 } : false],
             ['mask', g('mask') ? Object.assign({}, v.mask && typeof v.mask === 'object' ? v.mask : {}, { afterSteps: g('after'), minChars: g('minChars') }) : false],
             ['bashMaxChars', g('bashOn') ? g('bash') : false],
             ['summaryHints', g('hints')],
@@ -290,7 +319,7 @@ window.__ModuleLoader__.load({
           h('h3', { className: 'scs-h' }, 'When to compact'),
           h(Row, { label: 'Compact by itself', hint: '' },
             h(Toggle, { on: val('auto'), set: set('auto'), label: 'Compact by itself' })),
-          h(Row, { label: 'Threshold (% of window)', hint: 'Default 80' },
+          h(Row, { label: 'Threshold (% of window)', hint: 'Default 65' },
             h(Num, { value: val('safe'), min: 20, max: 95, unit: '%', set: set('safe'), disabled: !val('auto') })),
           h(Row, { label: 'Emergency compaction', hint: 'Any step, even mid-task' },
             h(Toggle, { on: val('hardOn'), set: set('hardOn'), label: 'Emergency compaction' })),

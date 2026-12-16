@@ -5,7 +5,7 @@
 //   node test.js
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { summarizeContextUsage } from './context-status.js'
@@ -1452,4 +1452,439 @@ console.log('anchor research-gap tests ok')
   assert.ok(existsSync(join(dir, 'a-directory')), 'directories untouched')
   assert.equal(reapAnchorFiles(join(dir, 'does-not-exist'), { now }), 0, 'missing dir: no-op, no throw')
   console.log('anchor reaping ok')
+}
+
+// ---- REVIEW-2026-12-16 Phase 1 regression tests ---------------------------
+
+// B1: loop guard never counts an ignored (zero-arg) tool — context_status
+// repeated after every finished step must not trip warn/deny.
+{
+  const { createLoopGuard } = await import('./loop-guard.js')
+  const g = createLoopGuard()
+  for (let i = 0; i < 10; i += 1) {
+    const r = g.observe('context_status', {})
+    assert.equal(r.action, 'allow', `context_status call ${i + 1}: allowed`)
+    g.reportResult('context_status', {}, false)
+  }
+  // ...while a real repeated call still escalates.
+  const g2 = createLoopGuard()
+  const seq = ['bash', 'bash', 'bash'].map(() => g2.observe('grep', { pattern: 'x' }))
+  assert.deepEqual(seq.map(r => r.action), ['allow', 'warn', 'deny'], 'normal escalation intact')
+  // An explicit empty ignore list re-enables counting (config override wins).
+  const g3 = createLoopGuard({ ignoreTools: [] })
+  assert.equal(g3.observe('context_status', {}).action, 'allow')
+  assert.equal(g3.observe('context_status', {}).action, 'warn')
+  assert.equal(g3.observe('context_status', {}).action, 'deny')
+  console.log('B1 loop-guard ignoreTools ok')
+}
+
+// B2: goalSurvivedOnSurface must not count our own anchor injections.
+{
+  const { goalSurvivedOnSurface } = await import('./index.js')
+  const { ANCHOR_NOTICE } = await import('./anchor.js')
+  const anchorMsg = text => ({
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text }], source: { kind: 'cognitex-anchor' } } },
+  })
+  const userMsg = text => ({
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text }] } },
+  })
+  const onlyAnchor = makeLiveSession([
+    anchorMsg(`${ANCHOR_NOTICE} Goal: review the code and find bugs. Continue...`),
+  ])
+  assert.equal(goalSurvivedOnSurface(onlyAnchor, 'review the code and find bugs'), false,
+    'an anchor injection alone is NOT goal survival')
+  const withUser = makeLiveSession([
+    userMsg('please review the code and find bugs in this repo'),
+    anchorMsg(`${ANCHOR_NOTICE} Goal: review the code and find bugs.`),
+  ])
+  assert.equal(goalSurvivedOnSurface(withUser, 'review the code and find bugs'), true,
+    'a real user message still counts')
+  // Periodic/stall injections ride on tool results (no source kind) — the
+  // anchor-notice block must be skipped there too.
+  const toolWithInjection = {
+    type: 'tool/result',
+    data: { message: { role: 'tool', content: [
+      { type: 'text', text: 'tool output here' },
+      { type: 'text', text: `${ANCHOR_NOTICE} Goal: review the code and find bugs.` },
+    ] } },
+  }
+  const injectedTool = makeLiveSession([toolWithInjection])
+  assert.equal(goalSurvivedOnSurface(injectedTool, 'review the code and find bugs'), false,
+    'anchor-notice blocks on tool results are skipped')
+  // A checkpoint message is the summarizer's own text: never evidence.
+  const checkpoint = {
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text: 'checkpoint: review the code and find bugs' }], source: { kind: 'compact-checkpoint' } } },
+  }
+  assert.equal(goalSurvivedOnSurface(makeLiveSession([checkpoint]), 'review the code and find bugs'), false,
+    'checkpoint text is not evidence of survival')
+  console.log('B2 goalSurvivedOnSurface skips own injections ok')
+}
+
+// B3: firstUserText never returns an anchor injection, not even as fallback.
+{
+  const { firstUserText } = await import('./anchor.js')
+  const { ANCHOR_NOTICE } = await import('./anchor.js')
+  const anchorOnly = makeLiveSession([{
+    type: 'user/message',
+    data: { message: { role: 'user', content: [{ type: 'text', text: `${ANCHOR_NOTICE} Goal: paraphrased goal.` }], source: { kind: 'cognitex-anchor' } } },
+  }])
+  assert.equal(firstUserText(anchorOnly), null, 'anchor injection alone -> null, never the goal')
+  const mixed = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: `${ANCHOR_NOTICE} Goal: old injection.` }], source: { kind: 'cognitex-anchor' } } } },
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'the real goal' }] } } },
+  ])
+  assert.equal(firstUserText(mixed), 'the real goal', 'real human message wins over injections')
+  console.log('B3 firstUserText skips cognitex-anchor ok')
+}
+
+// B4: logCuratedMasks records hand-curated drops in the recall log.
+{
+  const { logCuratedMasks } = await import('./index.js')
+  const session = makeLiveSession([
+    { type: 'assistant/message', data: { message: { role: 'assistant', content: [
+      { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{"command":"find /"}' },
+    ] } } },
+    { type: 'tool/result', data: { message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'big output' }] } } },
+  ])
+  const log = new Map()
+  logCuratedMasks(log, session, [{ seq: 1, message: session.deriveEventMessage(session.eventAt(1)) }])
+  assert.deepEqual(log.get(1), { name: 'bash', count: 0, masked: true }, 'curated drop logged like a masked one')
+  console.log('B4 logCuratedMasks ok')
+}
+
+// B5: busyOnModel filters the display list down to what holds KV now.
+{
+  const { busyOnModel } = await import('./index.js')
+  const target = { provider: 'llamacpp', model: 'q' }
+  const chats = [
+    { id: 'me', busy: false, provider: 'llamacpp', model: 'q', usedTokens: 10 },
+    { id: 'other', busy: true, provider: 'llamacpp', model: 'q', usedTokens: 20 },
+    { id: 'elsewhere', busy: true, provider: 'llamacpp', model: 'r', usedTokens: 30 },
+  ]
+  assert.deepEqual(busyOnModel(chats, target).map(c => c.id), ['other'],
+    'idle self and other models excluded — tight math no longer counts idle self')
+  console.log('B5 busyOnModel ok')
+}
+
+// B8: anchor writes are atomic (no .tmp left behind) and the reaper also
+// reaps orphaned tmp files (B10 companion).
+{
+  const { writeAnchorFile, readAnchorFile } = await import('./anchor.js')
+  const { reapAnchorFiles, ANCHOR_MAX_AGE_MS } = await import('./index.js')
+  const dir = mkdtempSync(join(tmpdir(), 'cognitex-atomic-'))
+  const path = join(dir, 'session-x.md')
+  assert.equal(writeAnchorFile(path, '# Task anchor\n\n## Goal (verbatim — do not paraphrase)\nhi\n'), true)
+  assert.match(readAnchorFile(path), /Task anchor/, 'write + read round-trip')
+  const leftovers = readdirSync(dir).filter(f => f.includes('.tmp-'))
+  assert.deepEqual(leftovers, [], 'no temp file left behind')
+  // An orphaned tmp file from a crashed write is reaped like any stale file.
+  const orphan = join(dir, 'session-y.md.tmp-999')
+  writeFileSync(orphan, 'partial')
+  const now = Date.now()
+  const past = new Date(now - ANCHOR_MAX_AGE_MS - 60_000)
+  utimesSync(orphan, past, past)
+  assert.equal(reapAnchorFiles(dir, { now }), 1, 'stale tmp file reaped')
+  assert.ok(!existsSync(orphan), 'orphan tmp gone')
+  console.log('B8/B10 atomic anchor write + tmp reaping ok')
+}
+
+// B9: errorsCap survives a /g regex (no alternating-line skipping).
+{
+  const { capBashText } = await import('./reads.js')
+  // 200 lines, half errors; maxChars small enough that the errors-mode output
+  // (100 error lines + last 50) is the SMALLER cut and therefore the one
+  // capBashText returns.
+  const lines = []
+  for (let i = 0; i < 200; i += 1) lines.push(i % 2 === 0 ? `error line ${i}` : `noise line ${i}`)
+  const text = lines.join('\n')
+  const out = capBashText(text, 2000, '/tmp/g.txt', { mode: 'errors', patterns: /error/gi })
+  assert.ok(out !== undefined, 'capped')
+  const kept = (out.match(/error line \d+/g) ?? []).length
+  // All 100 error lines match the pattern; a /g regex used to skip every
+  // other one (lastIndex advances between .test() calls).
+  assert.equal(kept, 100, `all error lines kept, got ${kept}`)
+  console.log('B9 errorsCap /g-regex ok')
+}
+
+// B11: liveRecallIds ignores prose quotes of the recall phrase.
+{
+  const { liveRecallIds } = await import('./mask.js')
+  const { MASK_TAG, RECALL_HINT } = await import('./mask.js')
+  const quoting = makeLiveSession([
+    { type: 'assistant/message', data: { message: { role: 'assistant', content: [] } } },
+    { type: 'tool/result', data: { message: { role: 'tool', content: [
+      { type: 'text', text: `model output quoting: you could call recall_output with id "42" to get it back` },
+    ] } } },
+  ])
+  assert.deepEqual(liveRecallIds(quoting), [], 'a prose quote inflates nothing')
+  const real = makeLiveSession([toolResult('x'.repeat(5000)), step])
+  real.append('compaction/prune', { shadowedRange: { start: 0, end: 0 }, shadowedSeqs: [0], shadowedTokenCount: 100 })
+  real.append('tool/result', { message: { role: 'tool', content: [{ type: 'text', text: `${MASK_TAG} to save context (5,000 chars). ${RECALL_HINT}0" to get the full original back.]` }], source: { kind: 'cognitex' } } },
+    { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 }, sourceEventSeqs: [0] })
+  assert.deepEqual(liveRecallIds(real), ['0'], 'a real masked marker still lists')
+  console.log('B11 liveRecallIds prose-quote ok')
+}
+
+// ---- REVIEW-2026-12-16 Phase 2 regression tests ---------------------------
+
+// W10: terse-summary canary — warns once when compaction requests flow but
+// none matched the marker; stays quiet while some match.
+{
+  const { createTerseCanary } = await import('./terse-summary.js')
+  const state = { compactionRequests: 0, unmatched: 0, warned: false }
+  let warns = 0
+  const canary = createTerseCanary({ threshold: 3, warn: () => { warns += 1 }, readState: () => state })
+  assert.equal(canary.check(), false, 'below threshold: quiet')
+  state.compactionRequests = 3; state.unmatched = 1
+  assert.equal(canary.check(), false, 'some matched: swap alive, quiet')
+  state.unmatched = 3
+  assert.equal(canary.check(), true, 'all unmatched: warn')
+  assert.equal(warns, 1)
+  assert.equal(canary.check(), false, 'warn only once')
+  // The wrapper chain counts: a compaction request with the wrong marker
+  // bumps the module canary; the right marker does not.
+  const { installTerseSummarizer, terseCanaryState, CORE_INSTRUCTION_MARKER } = await import('./terse-summary.js')
+  const before = { ...terseCanaryState() }
+  const seen = []
+  const llm = { stream: options => { seen.push(options); return 'ok' } }
+  installTerseSummarizer({ get: () => llm }, true)
+  llm.stream({ purpose: 'compaction', messages: [{ role: 'user', content: 'some reworded instruction' }] })
+  llm.stream({ purpose: 'compaction', messages: [{ role: 'user', content: CORE_INSTRUCTION_MARKER + ' rest' }] })
+  llm.stream({ purpose: 'chat', messages: [{ role: 'user', content: 'hi' }] })
+  const cs = terseCanaryState()
+  // The canary state is a process singleton (other tests stream through it
+  // too), so assert the DELTA this block produced.
+  assert.equal(cs.compactionRequests - before.compactionRequests, 2, 'only compaction-purpose requests counted')
+  assert.equal(cs.unmatched - before.unmatched, 1, 'only the non-matching one counted as unmatched')
+  console.log('W10 terse canary ok')
+}
+
+// W13: the guard registry survives a remount (same registry, new ctx) —
+// strikes accumulated before a settings change still deny after it.
+{
+  const { createGuardRegistry, apply } = await import('./loop-guard.js')
+  const fakeCtx = () => {
+    const handlers = {}
+    return {
+      on(event, fn) { (handlers[event] ??= []).push(fn) },
+      async pre(agent, name, args) {
+        let decision
+        for (const h of handlers['tools/pre-execute'] ?? []) {
+          decision = await h({ agent, name, arguments: args }, async () => ({ kind: 'accept' }))
+        }
+        return decision
+      },
+    }
+  }
+  const registry = createGuardRegistry()
+  const agent = {}
+  const opts = { warnOn: 2, denyOn: 3, errorRepeats: 3, window: 15, alternationMin: 4 }
+  const ctxA = fakeCtx()
+  apply(ctxA, opts, registry)
+  await ctxA.pre(agent, 'grep', { pattern: 'x' }) // strike 1
+  await ctxA.pre(agent, 'grep', { pattern: 'x' }) // strike 2 (warn)
+  // Settings remount: new plugin body (new ctx), SAME module registry.
+  const ctxB = fakeCtx()
+  apply(ctxB, opts, registry)
+  const decision = await ctxB.pre(agent, 'grep', { pattern: 'x' }) // strike 3
+  assert.equal(decision?.kind, 'deny', 'deny survives the remount (W13)')
+  // A CONFIG change recreates guards: fresh strikes under the new policy.
+  const ctxC = fakeCtx()
+  apply(ctxC, { ...opts, warnOn: 9, denyOn: 9 }, registry)
+  const after = await ctxC.pre(agent, 'grep', { pattern: 'x' })
+  assert.notEqual(after?.kind, 'deny', 'config change resets guard state')
+  console.log('W13 guard registry survives remount ok')
+}
+
+// W11: a successful call to a tool soft-clears that tool's dead keys (and
+// failure tallies); other tools' dead keys stay dead.
+{
+  const { createLoopGuard } = await import('./loop-guard.js')
+  const g = createLoopGuard({ errorRepeats: 2 })
+  const deadCall = { command: 'cat missing.txt' }
+  g.observe('bash', deadCall); g.reportResult('bash', deadCall, true)
+  g.observe('bash', deadCall); g.reportResult('bash', deadCall, true)
+  assert.equal(g.observe('bash', deadCall).action, 'deny', 'dead after 2 failures')
+  // The environment gets fixed by a DIFFERENT, successful bash call...
+  g.observe('bash', { command: 'mkdir foo' }); g.reportResult('bash', { command: 'mkdir foo' }, false)
+  assert.notEqual(g.observe('bash', deadCall).action, 'deny', 'soft clear: same-tool success frees the dead key')
+  // ...but another tool's dead key stays dead.
+  const g2 = createLoopGuard({ errorRepeats: 2 })
+  const deadGrep = { pattern: 'nope' }
+  g2.observe('grep', deadGrep); g2.reportResult('grep', deadGrep, true)
+  g2.observe('grep', deadGrep); g2.reportResult('grep', deadGrep, true)
+  g2.observe('bash', { command: 'ok' }); g2.reportResult('bash', { command: 'ok' }, false)
+  assert.equal(g2.observe('grep', deadGrep).action, 'deny', 'other tool dead keys unaffected')
+  console.log('W11 soft dead-clear ok')
+}
+
+// F2: recall-log snapshot round-trips; corrupt/wrong-shape files start fresh.
+{
+  const { loadRecallLogSnapshot, saveRecallLogSnapshot } = await import('./adaptive.js')
+  const dir = mkdtempSync(join(tmpdir(), 'cognitex-snap-'))
+  const path = join(dir, 'recall-log.json')
+  const entries = [
+    { seq: 5, name: 'bash', count: 2, masked: true },
+    { seq: 7, name: 'read', count: 0, masked: true },
+  ]
+  assert.equal(saveRecallLogSnapshot(entries, path), true, 'save ok')
+  assert.deepEqual(loadRecallLogSnapshot(path), entries, 'round-trip')
+  assert.deepEqual(readdirSync(dir).filter(f => f.includes('.tmp-')), [], 'no tmp left behind')
+  // Entries without a name are skipped on save (policy needs the class).
+  assert.equal(saveRecallLogSnapshot([{ seq: 1, count: 0 }], path), true)
+  assert.deepEqual(loadRecallLogSnapshot(path), [], 'nameless entries dropped')
+  writeFileSync(path, '{not json')
+  assert.deepEqual(loadRecallLogSnapshot(path), [], 'corrupt file -> fresh start')
+  writeFileSync(path, JSON.stringify({ version: 2, entries }))
+  assert.deepEqual(loadRecallLogSnapshot(path), [], 'wrong version -> fresh start')
+  writeFileSync(path, JSON.stringify({ version: 1, entries: [{ seq: 'x' }, null, { seq: 9, name: 'bash', count: -3, masked: true }] }))
+  assert.deepEqual(loadRecallLogSnapshot(path), [{ seq: 9, name: 'bash', count: 0, masked: true }], 'bad rows skipped, count clamped')
+  console.log('F2 recall-log snapshot ok')
+}
+
+// maskingFromStats (used for the merge path) agrees with adaptiveMasking.
+{
+  const { adaptiveMasking, maskingFromStats, recallClassStats } = await import('./adaptive.js')
+  const entries = [
+    { name: 'bash', count: 0, masked: true },
+    { name: 'bash', count: 0, masked: true },
+    { name: 'bash', count: 0, masked: true },
+    { name: 'read', count: 3, masked: true },
+    { name: 'read', count: 0, masked: true },
+    { name: 'read', count: 0, masked: true },
+  ]
+  assert.deepEqual(maskingFromStats(recallClassStats(entries)), adaptiveMasking(entries), 'stats path == entries path')
+  console.log('maskingFromStats equivalence ok')
+}
+
+// ---- REVIEW-2026-12-16 Phase 3 regression tests ---------------------------
+
+// F3: latestSummaryText finds the <compacted-summary> frame; checkSurvival
+// reports goal loss and lost recall ids.
+{
+  const { latestSummaryText, checkSurvival } = await import('./index.js')
+  const summarySession = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'checkpoint:\n\n<compacted-summary>\nGoal kept here. id "7" still matters.\n</compacted-summary>' }] } } },
+  ])
+  const text = latestSummaryText(summarySession)
+  assert.match(text, /Goal kept here/, 'summary frame extracted')
+  assert.ok(!text.includes('<compacted-summary>'), 'frame markers stripped')
+
+  // Goal survived + id present -> ok.
+  const okSession = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'fix the login bug in auth.ts' }] } } },
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: '<compacted-summary>\nthe user wants to fix the login bug in auth.ts; recall id "7"\n</compacted-summary>' }], source: { kind: 'compact-checkpoint' } } } },
+  ])
+  const ok = checkSurvival({ session: okSession, fragment: 'fix the login bug', liveIds: ['7'] })
+  assert.deepEqual(ok, { ok: true, goalLost: false, idsLost: [] }, 'goal + id survived')
+
+  // Goal paraphrased away + id missing -> both flagged. The surface here is
+  // POST-compaction: only the checkpoint remains (the original user message
+  // was shadowed away), so the fragment genuinely exists nowhere.
+  const lostSession = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: '<compacted-summary>\nworking on some authentication issue\n</compacted-summary>' }], source: { kind: 'compact-checkpoint' } } } },
+  ])
+  const lost = checkSurvival({ session: lostSession, fragment: 'fix the login bug', liveIds: ['7', '9'] })
+  assert.equal(lost.ok, false)
+  assert.equal(lost.goalLost, true, 'paraphrased goal flagged')
+  assert.deepEqual(lost.idsLost, ['7', '9'], 'both recall ids flagged as lost from the summary')
+
+  // No fragment recorded -> goal check skipped (nothing to verify).
+  const noFragment = checkSurvival({ session: lostSession, fragment: null, liveIds: [] })
+  assert.equal(noFragment.ok, true, 'no fragment: nothing to lose')
+  // Injected survivedFn (test seam) — a distinctive fragment, not a substring
+  // that could collide with the summary text.
+  const forced = checkSurvival({ session: lostSession, fragment: 'paraphrased-away-goal', liveIds: [] }, () => false)
+  assert.equal(forced.goalLost, true, 'injected fn wired')
+
+  // OR-branch fix (review): the summary ALONE carrying the goal counts as
+  // survived — goalSurvivedOnSurface skips compact-checkpoint by design (B2),
+  // so the old check alone would report "lost" for a perfect summary whose
+  // shadowing removed the only other copy of the goal.
+  const summaryOnly = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: '<compacted-summary>\nthe user wants to fix the login bug in auth.ts\n</compacted-summary>' }], source: { kind: 'compact-checkpoint' } } } },
+  ])
+  const onlySummary = checkSurvival({ session: summaryOnly, fragment: 'fix the login bug', liveIds: [] })
+  assert.equal(onlySummary.ok, true, 'summary-only goal survival counts')
+  assert.equal(onlySummary.goalLost, false)
+
+  // No summary frame on the surface (usage-drop heuristic without a frame):
+  // goal falls back to the retained-content check; the id check is skipped.
+  const noSummary = makeLiveSession([
+    { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'fix the login bug in auth.ts' }] } } },
+  ])
+  const ns = checkSurvival({ session: noSummary, fragment: 'fix the login bug', liveIds: ['7'] })
+  assert.equal(ns.ok, true, 'no frame: goal kept in retained content, ids unverifiable')
+  assert.deepEqual(ns.idsLost, [], 'id check skipped without a summary')
+  console.log('F3 survival check ok')
+}
+
+// F1: replaceAnchorSection edits one section, refuses the Goal, keeps order.
+{
+  const { replaceAnchorSection, renderAnchorFile, parseAnchorSections, sectionBody, SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_DECISIONS } = await import('./anchor.js')
+  const base = renderAnchorFile({ existing: null, goalText: 'the verbatim goal', todos: [{ content: 'do the thing', status: 'in_progress' }], step: 3, now: 0 })
+  assert.match(base, /the verbatim goal/)
+  // Goal is refused.
+  const refused = replaceAnchorSection(base, SEC_GOAL, 'paraphrased')
+  assert.equal(refused.ok, false)
+  assert.match(refused.reason, /verbatim/, 'goal refusal explains why')
+  // Unknown section refused.
+  assert.equal(replaceAnchorSection(base, 'Nonexistent', 'x').ok, false)
+  // Why edit: only that section changes; order and other bodies intact.
+  const edited = replaceAnchorSection(base, SEC_WHY, '- serves the user')
+  assert.equal(edited.ok, true)
+  assert.match(edited.text, /## Why this task exists\n- serves the user/)
+  assert.match(edited.text, /## Goal \(verbatim — do not paraphrase\)\nthe verbatim goal/, 'goal untouched')
+  const after = parseAnchorSections(edited.text)
+  assert.equal(sectionBody(after.sections, SEC_DECISIONS), '- _(none recorded)_', 'decisions intact')
+  assert.deepEqual(after.sections.map(s => s.name), [SEC_GOAL, SEC_WHY, SEC_SUCCESS, 'Current step', SEC_DECISIONS, 'Updated'], 'canonical order kept')
+  // Decisions replace works too.
+  const dec = replaceAnchorSection(edited.text, SEC_DECISIONS, '- chose X over Y because Z')
+  assert.equal(dec.ok, true)
+  assert.match(dec.text, /chose X over Y because Z/)
+  console.log('F1 replaceAnchorSection ok')
+}
+
+// F4: effectiveConfig fills defaults and honors false/overrides.
+{
+  const { effectiveConfig } = await import('./index.js')
+  const d = effectiveConfig({})
+  assert.equal(d.safe, 0.65, 'safe default matches the host')
+  assert.equal(d.hard, 0.85)
+  assert.equal(d.after, 4)
+  assert.equal(d.minChars, 2000)
+  assert.equal(d.bash, 4000)
+  assert.equal(d.reply, 16384)
+  const o = effectiveConfig({ safePointRatio: 0.7, mask: { afterSteps: 6 }, hardRatio: false, nudge: { within: 0.2 } })
+  assert.equal(o.safe, 0.7)
+  assert.equal(o.after, 6)
+  assert.equal(o.hard, false, 'false stays false')
+  assert.equal(o.within, 0.2)
+  assert.equal(o.minChars, 2000, 'unset mask keys fall back')
+  const off = effectiveConfig({ mask: false })
+  assert.equal(off.mask, false)
+  assert.equal(off.after, false)
+  // Review fix: a globally-disabled nudge must report false, not true.
+  assert.equal(effectiveConfig({}).nudge, true, 'nudge on by default')
+  assert.equal(effectiveConfig({ nudge: false }).nudge, false, 'nudge: false reported')
+  assert.equal(effectiveConfig({ nudge: { enabled: false } }).nudge, false, 'nudge.enabled: false reported')
+  console.log('F4 effectiveConfig ok')
+}
+
+// F7: subagent lineage lands in the preamble and survives re-renders.
+{
+  const { renderAnchorFile, parseAnchorSections } = await import('./anchor.js')
+  const first = renderAnchorFile({ existing: null, goalText: 'child goal', todos: null, step: 1, now: 0, lineage: 'parent-session-42' })
+  assert.match(first, /- parent session: parent-session-42/, 'lineage written')
+  // Re-render WITHOUT the lineage param: the preamble line must survive.
+  const again = renderAnchorFile({ existing: first, goalText: 'child goal', todos: null, step: 2, now: 1000 })
+  assert.match(again, /- parent session: parent-session-42/, 'lineage survives re-render')
+  assert.equal((again.match(/parent session/g) ?? []).length, 1, 'no duplicate lineage lines')
+  // Main-chat anchors (no lineage) carry nothing.
+  const plain = renderAnchorFile({ existing: null, goalText: 'g', todos: null, step: 1, now: 0 })
+  assert.ok(!plain.includes('parent session'), 'no lineage for main chats')
+  console.log('F7 anchor lineage ok')
 }

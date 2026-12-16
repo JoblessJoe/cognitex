@@ -22,6 +22,7 @@ HANDOFF.md
 leavingClaude.jsonl
 # Local working docs (kept out of the public tree — they carry personal context)
 md_*.md
+node_modules
 node_modules/
 npm-debug.log*
 pnpm-lock.yaml

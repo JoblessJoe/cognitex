@@ -43,6 +43,13 @@ const DEFAULTS = {
   denyOn: 3,           // strikes before we deny
   errorRepeats: 3,     // consecutive failures of one call before we deny it
   alternationMin: 4,   // period-2 tail length that triggers the alternation warn
+  // Tools never counted by any detector. A zero-parameter tool (like
+  // `context_status`, whose own description tells the model to call it after
+  // every finished step) is byte-identical on every call by construction, so
+  // strike counting would deny it on the 3rd call of a window — the guard
+  // would block the very tool that reports how full the context is.
+  // (REVIEW-2026-12-16 B1.)
+  ignoreTools: ['context_status'],
 }
 
 /** Collapse the trivial string drift that defeats exact matching. */
@@ -94,6 +101,8 @@ export function alternatingTailLen(seq) {
  */
 export function createLoopGuard(opts = {}) {
   const cfg = { ...DEFAULTS, ...opts }
+  const ignored = new Set(cfg.ignoreTools ?? [])
+  const isIgnored = name => ignored.has(name)
   /** @type {{ raw: string, near: string }[]} oldest-first; every observed call, denied included */
   let recent = []
   /** normalized key -> consecutive failure count */
@@ -109,6 +118,7 @@ export function createLoopGuard(opts = {}) {
      * loop is hot and cool off naturally when the window slides past it.
      */
     observe(name, args) {
+      if (isIgnored(name)) return { action: 'allow', detector: null }
       if (MUTATING.test(name)) { this.reset(); return { action: 'allow', detector: null } }
       const raw = rawKey(name, args)
       const near = nearKey(name, args)
@@ -154,8 +164,31 @@ export function createLoopGuard(opts = {}) {
      * tool result is known.
      */
     reportResult(name, args, isError) {
+      if (isIgnored(name)) return
       const near = nearKey(name, args)
       failures.set(near, isError ? (failures.get(near) ?? 0) + 1 : 0)
+      if (!isError) {
+        // W11 soft clear (REVIEW-2026-12-16): a SUCCESSFUL call to this tool
+        // means the world changed (e.g. `mkdir` fixed the path the dead
+        // `cat` kept failing on), so previously dead calls to the SAME tool
+        // may work now. Clears the dead flags AND failure tallies of this
+        // tool's keys (observe() re-denies from the tally alone) and drops
+        // the dead keys' strike history from the window — otherwise the
+        // repeat counter would deny the retry on its own. A dead key of
+        // ANOTHER tool stays dead until a user message.
+        const prefix = `${name}\u0000`
+        const cleared = []
+        for (const key of dead.keys()) {
+          if (key.startsWith(prefix)) { dead.delete(key); cleared.push(key) }
+        }
+        for (const key of failures.keys()) {
+          if (key.startsWith(prefix)) failures.delete(key)
+        }
+        if (cleared.length > 0) {
+          const clearedSet = new Set(cleared)
+          recent = recent.filter(r => !clearedSet.has(r.near))
+        }
+      }
     },
 
     /** Clear everything: a fresh user message or a successful mutation. */
@@ -199,21 +232,50 @@ function alternationReason(name, len) {
 }
 
 /**
+ * The per-process guard registry (REVIEW-2026-12-16 W13). A volatile settings
+ * change remounts the plugin body, which used to wipe every agent's strikes,
+ * dead-end flags and pending warns — a mid-run settings edit could re-arm a
+ * loop the guard had already denied. The registry lives at module scope in
+ * index.js, so the state survives remounts; when the loop-guard CONFIG
+ * changes, the guards are recreated fresh (new policy, new strikes).
+ */
+export function createGuardRegistry() {
+  let guards = new WeakMap()
+  let pendingWarn = new WeakMap()
+  let optsKey = null
+  return {
+    /** The guard for `agent`, recreated when `opts` change. */
+    guardFor(agent, opts) {
+      const key = JSON.stringify(opts)
+      if (key !== optsKey) {
+        optsKey = key
+        guards = new WeakMap()
+        pendingWarn = new WeakMap()
+      }
+      let g = guards.get(agent)
+      if (!g) guards.set(agent, g = createLoopGuard(opts))
+      return g
+    },
+    setPendingWarn(agent, reason) { pendingWarn.set(agent, reason) },
+    /** The pending warn reason for `agent`, cleared once read. */
+    takePendingWarn(agent) {
+      const reason = pendingWarn.get(agent)
+      if (reason !== undefined) pendingWarn.delete(agent)
+      return reason
+    },
+  }
+}
+
+/**
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {Partial<typeof DEFAULTS> & { enabled?: boolean }} [config]
+ * @param {ReturnType<typeof createGuardRegistry>} [registry] - pass a
+ *   module-scoped registry to survive settings remounts (W13).
  */
-export function apply(ctx, config = {}) {
+export function apply(ctx, config = {}, registry = createGuardRegistry()) {
   if (config.enabled === false) return
   const opts = { ...DEFAULTS, ...config }
-  /** @type {WeakMap<object, ReturnType<typeof createLoopGuard>>} */
-  const guards = new WeakMap()
-  /** agent -> pending warn reason to append to the next tool result */
-  const pendingWarn = new WeakMap()
-  const guardFor = agent => {
-    let g = guards.get(agent)
-    if (!g) guards.set(agent, g = createLoopGuard(opts))
-    return g
-  }
+  const guardFor = agent => registry.guardFor(agent, opts)
 
   // Deny rung: block a call before it runs when it is over the deny threshold
   // or a known-dead failure. Warn-level hits are recorded and let through.
@@ -222,7 +284,7 @@ export function apply(ctx, config = {}) {
       try {
         const { action, reason } = guardFor(exec.agent).observe(exec.name, exec.arguments)
         if (action === 'deny') return { kind: 'deny', reason }
-        if (action === 'warn') pendingWarn.set(exec.agent, reason)
+        if (action === 'warn') registry.setPendingWarn(exec.agent, reason)
       } catch { /* never break the turn */ }
     }
     return next()
@@ -234,11 +296,9 @@ export function apply(ctx, config = {}) {
     const decision = await next()
     if (!exec.agent) return decision
     try {
-      const guard = guardFor(exec.agent)
-      guard.reportResult(exec.name, exec.arguments, result?.isError === true)
-      const warn = pendingWarn.get(exec.agent)
+      guardFor(exec.agent).reportResult(exec.name, exec.arguments, result?.isError === true)
+      const warn = registry.takePendingWarn(exec.agent)
       if (warn !== undefined) {
-        pendingWarn.delete(exec.agent)
         const content = decision?.content ?? result?.content
         if (Array.isArray(content) && decision?.kind !== 'deny') {
           return { ...decision, content: [...content, { type: 'text', text: warn }] }
