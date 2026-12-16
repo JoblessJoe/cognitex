@@ -25,7 +25,7 @@
  * Pure helpers only; index.js wires them to the session hooks and the file.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** Max chars of the first user message kept as the verbatim goal. */
@@ -49,6 +49,7 @@ const SYNTHETIC_SOURCES = new Set([
   'time-context',       // dsh time-context plugin: "Time sampled while preparing turn..."
   'session-reference',  // dsh session-reference plugin
   'tmux-context',       // dsh tmux-context plugin
+  'cognitex-anchor',    // our own post-compaction injection: never the goal (REVIEW-2026-12-16 B3)
 ])
 
 /**
@@ -67,7 +68,15 @@ const CHECKPOINT_MARKER = 'This is an automatically generated checkpoint'
 const CHECKPOINT_SOURCE_KIND = 'compact-checkpoint'
 
 /** The source kind dsh puts on a real human prompt (sdk/server.ts). */
-const HUMAN_SOURCE_KIND = 'user'
+export const HUMAN_SOURCE_KIND = 'user'
+
+/**
+ * The attribution prefix every anchor injection carries. Exported so other
+ * modules can recognize (and skip) our own injected text — e.g. the goal
+ * survival check, which must not count an earlier anchor injection as
+ * evidence that the goal survived a compaction (REVIEW-2026-12-16 B2).
+ */
+export const ANCHOR_NOTICE = '[task anchor — harness-injected system notice; NOT sent by the user]'
 
 /**
  * The anchor file path for a session id.
@@ -111,6 +120,11 @@ export function firstUserText(session) {
     const kind = message.source?.kind
     // Compaction checkpoints are never the goal, even as a fallback.
     if (kind === CHECKPOINT_SOURCE_KIND || text.startsWith(CHECKPOINT_MARKER)) continue
+    // Our own anchor injections are never the goal — not even as the last
+    // resort: an anchor injection IS a (truncated, one-lined) paraphrase of
+    // the goal, and capturing it would recreate the paraphrase-of-the-
+    // paraphrase failure the anchor exists to prevent (REVIEW-2026-12-16 B3).
+    if (kind === 'cognitex-anchor') continue
     // Allowlist: an explicitly human message is the goal, full stop.
     if (kind === HUMAN_SOURCE_KIND) return text
     const synthetic = (kind !== undefined && SYNTHETIC_SOURCES.has(kind)) || message.source?.baseline === true
@@ -278,7 +292,7 @@ export function renderAnchorInjection(fileText, { mode, stalledSteps, completed 
   // user-role message as the human talking ("the user resent the same
   // message" — observed 2026-12-12, session b00037d3). Say who/what it is
   // before any content so it is never misattributed.
-  const notice = '[task anchor — harness-injected system notice; NOT sent by the user]'
+  const notice = ANCHOR_NOTICE
   if (mode === 'stall') {
     return `${notice} No plan progress for ${stalledSteps ?? '?'} steps (completed count frozen at ${completed ?? '?'}). `
       + `Goal: ${goal || '(see anchor file)'}. ${current || ''} `
@@ -298,16 +312,22 @@ function oneLine(text, max) {
 }
 
 /**
- * Write the anchor file (mkdir -p the directory). Never throws: a failed write
- * must not break the turn — the caller logs and continues with the in-memory path.
+ * Write the anchor file (mkdir -p the directory). Atomic: write to a temp
+ * file then rename, so a crash mid-write can never leave a truncated anchor —
+ * the one durable artifact the whole plugin guarantees (REVIEW-2026-12-16 B8).
+ * Never throws: a failed write must not break the turn — the caller logs and
+ * continues with the in-memory path.
  * @returns {boolean} whether the write succeeded.
  */
 export function writeAnchorFile(path, text) {
+  const tmp = `${path}.tmp-${process.pid}`
   try {
     mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, text, 'utf8')
+    writeFileSync(tmp, text, 'utf8')
+    renameSync(tmp, path)
     return true
   } catch {
+    try { unlinkSync(tmp) } catch { /* nothing to clean up */ }
     return false
   }
 }

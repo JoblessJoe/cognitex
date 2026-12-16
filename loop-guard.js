@@ -43,6 +43,13 @@ const DEFAULTS = {
   denyOn: 3,           // strikes before we deny
   errorRepeats: 3,     // consecutive failures of one call before we deny it
   alternationMin: 4,   // period-2 tail length that triggers the alternation warn
+  // Tools never counted by any detector. A zero-parameter tool (like
+  // `context_status`, whose own description tells the model to call it after
+  // every finished step) is byte-identical on every call by construction, so
+  // strike counting would deny it on the 3rd call of a window — the guard
+  // would block the very tool that reports how full the context is.
+  // (REVIEW-2026-12-16 B1.)
+  ignoreTools: ['context_status'],
 }
 
 /** Collapse the trivial string drift that defeats exact matching. */
@@ -94,6 +101,8 @@ export function alternatingTailLen(seq) {
  */
 export function createLoopGuard(opts = {}) {
   const cfg = { ...DEFAULTS, ...opts }
+  const ignored = new Set(cfg.ignoreTools ?? [])
+  const isIgnored = name => ignored.has(name)
   /** @type {{ raw: string, near: string }[]} oldest-first; every observed call, denied included */
   let recent = []
   /** normalized key -> consecutive failure count */
@@ -109,6 +118,7 @@ export function createLoopGuard(opts = {}) {
      * loop is hot and cool off naturally when the window slides past it.
      */
     observe(name, args) {
+      if (isIgnored(name)) return { action: 'allow', detector: null }
       if (MUTATING.test(name)) { this.reset(); return { action: 'allow', detector: null } }
       const raw = rawKey(name, args)
       const near = nearKey(name, args)
@@ -154,6 +164,7 @@ export function createLoopGuard(opts = {}) {
      * tool result is known.
      */
     reportResult(name, args, isError) {
+      if (isIgnored(name)) return
       const near = nearKey(name, args)
       failures.set(near, isError ? (failures.get(near) ?? 0) + 1 : 0)
     },
