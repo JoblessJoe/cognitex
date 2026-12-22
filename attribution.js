@@ -109,6 +109,9 @@ export function labelSurfaceInjections(session, makeUserMessage) {
     if (event?.type !== 'user/message') continue
     const message = event.data
     if (!needsNoticeLabel(message)) continue
+    // dsh's session format rejects any non-append event sourced `compact-checkpoint`
+    // outside an open compaction: replacing one corrupts the stored log.
+    if (message.source?.kind === 'compact-checkpoint') continue
     const labeled = labelMessage(message, makeUserMessage)
     session.append('user/message', labeled, {
       surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },

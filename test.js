@@ -1951,14 +1951,15 @@ console.log('anchor research-gap tests ok')
     return { events, surface, append, eventAt: seq => events[seq] }
   }
   const session = mkSession()
-  assert.equal(labelSurfaceInjections(session, init => init), 3, 'the three injections are labeled')
+  assert.equal(labelSurfaceInjections(session, init => init), 2, 'two injections labeled; compact-checkpoint is never replaced (dsh format rejects it)')
   const visible = session.surface.nodes.map(seq => session.eventAt(seq))
   const visibleUsers = visible.filter(e => e.type === 'user/message')
   assert.equal(visibleUsers.length, 4, 'user messages still four on the surface')
+  visibleUsers.splice(visibleUsers.findIndex(e => e.data.source.kind === 'compact-checkpoint'), 1)
   assert.ok(visibleUsers.every(e => e.data.source.kind === 'user' || e.data.content[0].text.includes(NOT_FROM_USER_MARKER)), 'every visible injection is labeled')
   assert.equal(visibleUsers[0].data.content[0].text, 'do the task', 'the real user message is untouched')
   assert.equal(labelSurfaceInjections(session, init => init), 0, 'second pass is idempotent')
-  assert.equal(session.events.filter(e => e.type === 'user/message').length, 7, 'originals stay in the durable log (4 + 3 replacements)')
+  assert.equal(session.events.filter(e => e.type === 'user/message').length, 6, 'originals stay in the durable log (4 + 2 replacements)')
   assert.ok(session.events.slice(6).every(e => e.type !== 'user/message' || e.sourceEventSeqs !== undefined), 'replacements cite what they shadow')
   console.log('attribution ok')
 }
