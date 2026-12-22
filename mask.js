@@ -79,10 +79,9 @@ export function textChars(blocks) {
 }
 
 /**
- * Structural marker: our replacements carry a `cognitex` source on the message
- * (the same `source` field the trim stubs use, which the session preserves).
- * The text pattern below is the fallback for sessions written before this
- * existed, and for results rewritten by other tooling that drop the source.
+ * Legacy structural marker. dsh requires tool results to keep their
+ * `{kind:'tool', callId}` source, so new replacements can NOT carry this; masked
+ * results are recognised by the text marker below. Kept for old sessions/tests.
  */
 export const MASK_SOURCE = { kind: 'cognitex' }
 
@@ -120,20 +119,17 @@ export function liveRecallIds(session, { max = 10 } = {}) {
   // Full-marker pattern (same shape isMasked uses), not the bare
   // `Call recall_output with id "N"` phrase: a model quoting the phrase in
   // ordinary prose must not inflate the live-ids list (REVIEW-2026-12-16 B11).
-  const markerRe = /\[(?:smart-compaction|cognitex): [^\]]*Call recall_output with id "(\d+)"/
+  const markerRe = /^\[(?:smart-compaction|cognitex): [^\]]*Call recall_output with id "(\d+)"/m
   for (const nodeSeq of session.surface.nodes) {
     const event = session.eventAt(nodeSeq)
     if (event?.type !== 'tool/result') continue
     const message = session.deriveEventMessage(event)
     if (!message || !Array.isArray(message.content)) continue
-    // Structural check first: our replacements carry the cognitex source.
-    const structural = message.source?.kind === 'cognitex' || message.source?.kind === 'smart-compaction'
     for (const block of message.content) {
       if (block?.type !== 'text' || typeof block.text !== 'string') continue
       const match = markerRe.exec(block.text)
       if (!match || seen.has(match[1])) continue
-      // Without a structural source, only trust a block that IS a full marker.
-      if (!structural && !block.text.trimStart().startsWith('[cognitex:') && !block.text.trimStart().startsWith('[smart-compaction:')) continue
+      // Line-start anchor (markerRe) keeps mid-sentence prose quotes out; a preview may precede the marker.
       seen.add(match[1])
       ids.push(match[1])
       if (ids.length >= max) return ids
@@ -382,7 +378,7 @@ export function maskResults(session, candidates, { previewChars, estimate, freez
       ? staleMarker
       : (_text, at) => outdatedReadMarker(candidate, at)
     const preview = candidate.reason === undefined ? previewChars : 0
-    const replacement = freeze({ ...message, source: MASK_SOURCE, content: maskedContent(message.content, seq, preview, markerFor) })
+    const replacement = freeze({ ...message, content: maskedContent(message.content, seq, preview, markerFor) })
     const before = estimate(message)
     const after = estimate(replacement)
     if (after >= before) continue
@@ -391,10 +387,15 @@ export function maskResults(session, candidates, { previewChars, estimate, freez
       shadowedSeqs: [seq],
       shadowedTokenCount: before,
     })
-    session.append('tool/result', { ...event.data, message: replacement }, {
-      surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
-      sourceEventSeqs: [seq],
-    })
+    const surfaceOp = { op: 'replace', startSeq: seq, endSeq: seq }
+    try {
+      session.append('tool/result', { ...event.data, message: replacement }, { surfaceOp, sourceEventSeqs: [seq] })
+    } catch (error) {
+      // The prune armed a claim the next event must consume. Close it with the
+      // unchanged message, else the next unrelated replace breaks the session.
+      session.append('tool/result', { ...event.data }, { surfaceOp, sourceEventSeqs: [seq] })
+      throw error
+    }
     masked += 1
     tokensSaved += before - after
   }
