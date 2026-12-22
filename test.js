@@ -514,6 +514,7 @@ async function main() {
     assert.equal(withDefault.sections.at(-1).name, SUMMARY_HINTS_SECTION_NAME, 'guidance section is appended')
     assert.equal(withDefault.sections.at(-1).text, DEFAULT_SUMMARY_HINTS, 'default text used')
     assert.equal(assembly.sections.length, 1, 'input assembly untouched (pure)')
+    assert.equal(withSummaryHints({ sections: [{ name: 'a', order: 5, text: 'x' }], contexts: [] }, 'h').sections.at(-1).order, 6, '0.3 sections need a finite order')
 
     const again = withSummaryHints(withDefault, 'Custom guidance.')
     assert.equal(again.sections.length, 2, 're-injection replaces, not duplicates')

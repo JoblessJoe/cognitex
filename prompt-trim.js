@@ -83,11 +83,11 @@ export const DEFAULT_SUMMARY_HINTS =
  * @param {string} text the guidance text to inject
  */
 export function withSummaryHints(assembly, text) {
-  return {
-    ...assembly,
-    sections: [
-      ...assembly.sections.filter(s => s.name !== SUMMARY_HINTS_SECTION_NAME),
-      { name: SUMMARY_HINTS_SECTION_NAME, text },
-    ],
-  }
+  const rest = assembly.sections.filter(s => s.name !== SUMMARY_HINTS_SECTION_NAME)
+  // DSH >= 0.3.0 requires a finite `order` on every assembled section (system-prompt/admission.ts
+  // copies it into the logged system/message; undefined there fails the strict JSON snapshot,
+  // issue #3). Sort last. 0.2.x sections have no order, so add none there.
+  const orders = rest.map(s => s.order).filter(Number.isFinite)
+  const order = orders.length ? { order: Math.max(...orders) + 1 } : {}
+  return { ...assembly, sections: [...rest, { name: SUMMARY_HINTS_SECTION_NAME, ...order, text }] }
 }
