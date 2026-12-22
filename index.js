@@ -41,6 +41,7 @@ import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking, loadRecallLogSnapshot, s
 import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { parseSeq, recallToolOutput } from './recall.js'
 import { NUDGE_DEFAULTS, nextNudge } from './nudge.js'
+import { labelMessage, labelSurfaceInjections, needsNoticeLabel } from './attribution.js'
 import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
 
 export const name = 'tool-compact-now'
@@ -101,6 +102,7 @@ export const Config = z.object({
     alternationMin: z.natural().min(3).max(20),
     ignoreTools: z.array(z.string()),
   })).volatile().description('Loop guard v2: warn then deny on repeated (near-)identical calls, alternating A-B-A-B runs, and retrying failed calls. false = off (dsh-loop-breaker v1 does not need to be installed).'),
+  attribution: z.boolean().volatile().description('Label harness-injected user-role messages (agent instructions, runtime context, subagent results, compaction checkpoints, ...) with their source and "NOT sent by the user", so weak models stop reading repeated injections as user messages. Default true; false = off.'),
 })
 
 /** Plain values of a config whose live fields are `Volatile` references (`.get()`); plain configs pass through. */
@@ -1326,6 +1328,44 @@ function body(ctx, config) {
     } catch (error) {
       warn(`cognitex: loop guard failed to start: ${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+
+  // --- 7d. attribution (see attribution.js) --------------------------------
+  // dsh delivers agent instructions, runtime context, subagent results,
+  // compaction checkpoints, restart wakes, ... as role:user records. They
+  // repeat within a conversation (compaction re-injects the whole baseline),
+  // and weak local models read the repetition literally: "the user sent the
+  // same message for the 5th time" — observed verbatim across 7+ sessions
+  // (BUGS.md 2026-12-22). Every non-user-authored user-role block gets one
+  // leading line naming its source and stating it is not from the user.
+  if (config.attribution !== false) {
+    // `prepend`: this must be the OUTERMOST pre-step listener. agent-instructions
+    // dedups its reconciliation batches by deep-equality against
+    // decision.messages inside ITS post-next() phase — if labels were applied
+    // before that check, every batch would look "new" and re-inject. Outermost
+    // means its check sees the unmarked messages, and this pass sees the final
+    // decision (all other listeners' injections included) before core appends.
+    ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+      const decision = await next()
+      try {
+        if (!agent || signal?.aborted || decision.kind === 'reject') return decision
+        // 1. Fresh injections (this step's claimed batch + other listeners'
+        //    splices) get labeled BEFORE core appends them to the session.
+        let messages = decision.messages
+        if (Array.isArray(messages) && messages.some(needsNoticeLabel)) {
+          messages = messages.map(m => labelMessage(m, createUserMessage))
+        }
+        // 2. Older surface nodes — pre-fix history, post-compaction
+        //    checkpoints, runtime-context snapshots appended outside decision
+        //    messages — get model-only labeled replacement copies (the same
+        //    surface-replace masking uses; the durable log keeps originals).
+        const replaced = labelSurfaceInjections(agent.session, createUserMessage)
+        if (replaced > 0) info(`cognitex: attribution — labeled ${replaced} harness injection(s) already on the surface`)
+        return { ...decision, messages }
+      } catch {
+        return decision
+      }
+    }, { prepend: true })
   }
 
   // --- 8. nudges (see nudge.js) ------------------------------------------
