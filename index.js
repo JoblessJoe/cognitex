@@ -80,7 +80,7 @@ export const Config = z.object({
     readTools: z.array(z.string()).default([...DEFAULT_READ_TOOLS]),
     writeTools: z.array(z.string()).default([...DEFAULT_WRITE_TOOLS]),
   })).volatile().description('Hide old, big tool output (recallable). false = never.'),
-  bashMaxChars: off(z.natural().min(500)).volatile().description('Cut one bash result longer than this. Default 4000; false = no cap.'),
+  bashMaxChars: off(z.natural().min(500)).volatile().description('Cut one bash result longer than this. Default 8000; false = no cap.'),
   bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
   bashCapPatterns: z.string().volatile().description('Regex for error lines when bashCap is "errors".'),
   maxOutputTokens: off(z.natural().min(1024)).volatile().description('Reply reserve per request. Default 16384; false = leave as is.'),
@@ -324,7 +324,7 @@ let reapedAnchorDirs = false
  *     `false` turns it off.
  *   - `maxOutputTokens`: cap on each request's reply reserve; `false` = off. Default 16384.
  *   - `bashMaxChars`: cap on one `bash`/`job_output` result (the full output is
- *     saved to a temp file either way); `false` = off. Default 4000. `read`
+ *     saved to a temp file either way); `false` = off. Default 8000. `read`
  *     results are no longer capped (v0.5.0).
  *   - `bashCap`: how the bash cap cuts. `"head-tail"` (default) keeps the head
  *     and tail; `"errors"` keeps error lines + the last N, falling back to
@@ -1503,7 +1503,7 @@ function body(ctx, config) {
 /** Reply reserve per request. Room for reasoning plus a large edit, far below 256k. */
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
 /** Cap in characters (~1k tokens) for one `read` or `bash` result, vs dsh's own 51,200 bytes. */
-const DEFAULT_BASH_MAX_CHARS = 4_000
+const DEFAULT_BASH_MAX_CHARS = 8_000
 /** How long a saved full bash output survives in $TMPDIR before it is reaped. */
 export const FULL_OUTPUT_MAX_AGE_MS = 48 * 60 * 60 * 1000
 /** Max recall ids a single `curate` call will process; extras are reported, not silently dropped. */
