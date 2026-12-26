@@ -24,6 +24,7 @@ Small local models degrade over long sessions: they lose the goal, repeat themse
 - **Output masking** — old, big tool results are hidden to save context, with `recall_output` / `curate` tools to bring back or drop them on demand. An adaptive policy learns from your recall usage which output is safe to hide sooner.
 - **Shared KV pool budget** — on a shared model server, each chat gets a fair window instead of fighting the whole pool.
 - **Prompt trim + summary hints** — trims the system prompt and tells the summarizer to keep the goal verbatim, decisions *with their rationale*, and open questions.
+- **Transparent by design** — everything cognitex tells the model is labeled and shown in chat: steering hints ride on tool results with a `[cognitex: …]` marker, loop-guard warnings/denials are attributed, and operator-relevant warnings (a safety feature died, a write failed, compaction got more aggressive than configured) are appended to the next tool result as a `[cognitex notice …]` block. Nothing happens invisibly.
 
 ## Install
 

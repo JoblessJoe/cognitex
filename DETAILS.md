@@ -321,6 +321,24 @@ node test.js
 `test.js` is a pure unit-test check of the plugin's logic (range selection, masking, recall,
 caps, adaptive policy, summary hints, …) — no live dsh/Ollama session required.
 
+## Transparency
+
+Everything cognitex tells the model is labeled and visible in chat (2026-12-26 pass, see
+`INVISIBLE-OUTPUTS-2026-12-26.md`):
+
+- **Steering hints** (compaction nudge, pool-tight curate hint) ride on the next tool result as
+  a trailing text block starting `[cognitex: …]` — they render in the tool row's Output section.
+- **Loop guard** warnings and denials start `cognitex loop-guard:` so the row is attributable.
+- **Operator notices** — events that mean a safety feature died or a write failed (canary deaths,
+  anchor write failure, loop-guard start failure, compaction survival failure, `retainFor`
+  fallback, …) are queued and appended to the owning chat's next tool result as one labeled
+  `[cognitex notice — plugin events you should see: …]` block (max 5 per block, so a stuck
+  warning loop cannot flood chat). Plain telemetry (`info()` lines, summary-size measurements)
+  stays in the server log on purpose.
+- A few layers have no chat channel by design and stay invisible: the per-request reply-reserve
+  cap, the terse-summary instruction swap, system-prompt trimming, the anchor *file* (its
+  injections are visible), and the attribution relabeling (durable log keeps originals).
+
 ## Configuration
 
 All optional, in your profile's `cordis.patch.yml`:
@@ -343,7 +361,7 @@ All optional, in your profile's `cordis.patch.yml`:
       dedupeReads: true        # also hide outdated file reads
       neverMask: [ask_user_question]  # tool names that are never hidden
     maxOutputTokens: 16384     # reply reserve per request; false = leave as is
-    bashMaxChars: 4000         # cap one bash/job_output result; false = off (read is uncapped)
+    bashMaxChars: 8000         # cap one bash/job_output result; false = off (read is uncapped)
     bashCap: head-tail         # "head-tail" or "errors" (keep error lines + last 50)
     bashCapPatterns: "error|fail|fatal|exception|traceback|✘"  # regex for bashCap: errors
     adaptive: true             # false = mask policy does not learn from recall_output
