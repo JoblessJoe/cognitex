@@ -207,26 +207,26 @@ function denyReason(name, detector, altLen = 0, alternationMin = 6) {
   // the strike deny is exactly when the model needs the "you are cycling"
   // steer (BUGS.md 2026-12-10 nit).
   const alt = altLen >= alternationMin ? ` Your last ${altLen} calls have also been cycling between two actions.` : ''
-  return `loop-guard: this ${what} ${name} call has already run several times this turn — its output is `
+  return `cognitex loop-guard: this ${what} ${name} call has already run several times this turn — its output is `
     + 'already in your context above. NOT executed. Use that output, or take a DIFFERENT action. If you '
     + 'truly need fresh output (e.g. polling a log), change the command materially (different flags, a '
     + `different file, a \`date;\` prefix).${alt}`
 }
 
 function deadReason(name, failCount) {
-  return `loop-guard: this ${name} call has failed ${failCount} times in a row — its failure is `
+  return `cognitex loop-guard: this ${name} call has failed ${failCount} times in a row — its failure is `
     + 'stable, not a fluke. Retrying it wastes your turn. NOT executed. Change the approach, read '
     + 'the error carefully, or ask the user.'
 }
 
 function warnReason(name, detector, strikes) {
-  return `loop-guard note: you have made ${strikes} ${detector === 'near' ? 'near-identical' : 'identical'} `
+  return `cognitex loop-guard note: you have made ${strikes} ${detector === 'near' ? 'near-identical' : 'identical'} `
     + `${name} calls now. The output is already in your context — if you are waiting on new information, `
     + 'stop repeating this and move to the next step, or change the call. One more identical call will be blocked.'
 }
 
 function alternationReason(name, len) {
-  return `loop-guard note: your last ${len} calls have been alternating between the same two actions. If `
+  return `cognitex loop-guard note: your last ${len} calls have been alternating between the same two actions. If `
     + 'that is deliberate (e.g. read then edit in a tight loop), ignore this. If you are stuck going in '
     + 'circles, re-read your goal and the anchor, and take a different action.'
 }

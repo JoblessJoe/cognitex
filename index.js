@@ -155,8 +155,12 @@ function compactionFor(ctx, agent) {
  * `window` overrides the reported window (a chat's share of a shared pool).
  */
 function retainFor(ctx, compaction, session, sharedWindow) {
-  const log = reason => (ctx.logger?.warn ?? console.warn).call(ctx.logger ?? console,
-    `cognitex: retainFor fell back to keep-last-node (${reason}); compaction will be more aggressive than retainRatio suggests`)
+  const log = reason => {
+    const msg = `cognitex: retainFor fell back to keep-last-node (${reason}); compaction will be more aggressive than retainRatio suggests`
+    const logger = ctx.logger?.warn ?? console.warn
+    logger.call(ctx.logger ?? console, msg)
+    queueNotice(session, msg)
+  }
   try {
     const meter = ctx.get('tokenMeter')
     const projections = ctx.get('sessionProjections')
@@ -376,6 +380,38 @@ const nudgeState = new WeakMap() // agent -> { level, done }
 const recallLog = new Map() // seq -> { name, count, masked } — the adaptive policy's only state
 const guardRegistry = createGuardRegistry() // loop-guard state, recreated on config change
 
+// Operator notices (2026-12-26 scan, INVISIBLE-OUTPUTS): things the plugin
+// wants the OPERATOR (Jo) to see — a safety feature died, a write failed,
+// compaction got more aggressive than configured. Log-only `warn()` never
+// reaches chat, so these are also queued and appended to the next tool result
+// of the owning session as one labeled `[cognitex notice …]` block: the same
+// transparent content-append the nudges use. Module-scoped like everything
+// else here, so notices survive a settings remount. Telemetry (info()) stays
+// log-only on purpose.
+const pendingNotices = new Map() // session id -> [text]
+const pendingGlobalNotices = [] // process-level notices with no owning session
+export function queueNotice(session, msg) {
+  const text = String(msg).replace(/^cognitex:\s*/, '')
+  const id = session?.id
+  const list = id ? (pendingNotices.get(id) ?? []) : pendingGlobalNotices
+  if (list.length >= 5) return // a stuck warning loop must not flood chat
+  list.push(text)
+  if (id) pendingNotices.set(id, list)
+}
+function formatNotices(list) {
+  return `[cognitex notice — plugin events you should see: ${list.join(' | ')}]`
+}
+export function takeNotices(session) {
+  const id = session?.id
+  const list = id ? pendingNotices.get(id) : undefined
+  if (list?.length) {
+    pendingNotices.delete(id)
+    return formatNotices(list)
+  }
+  if (pendingGlobalNotices.length) return formatNotices(pendingGlobalNotices.splice(0))
+  return undefined
+}
+
 // Seed the recall log from the persisted snapshot once per process (F2). A
 // corrupt/missing file simply starts fresh (loadRecallLogSnapshot never
 // throws). Seq collisions across sessions are harmless: a session only ever
@@ -411,7 +447,11 @@ function body(ctx, config) {
           if (!share) return
           const running = busyOnModel(share.chats, share.target)
           const { tight, freeTokens } = poolPressure(share.pool, running, share.reserve)
-          if (tight) warn(`cognitex: subagent dispatched into a tight shared KV pool (${freeTokens} of ${share.pool} tokens free, ${running.length} running); the bigger chats will compact to make room`)
+          if (tight) {
+            const msg = `cognitex: subagent dispatched into a tight shared KV pool (${freeTokens} of ${share.pool} tokens free, ${running.length} running); the bigger chats will compact to make room`
+            warn(msg)
+            queueNotice(agent.session, msg)
+          }
         }).catch(() => {})
       }
     }
@@ -792,6 +832,24 @@ function body(ctx, config) {
   const warn = msg => (ctx.logger?.warn ?? console.warn).call(ctx.logger ?? console, msg)
   const info = msg => (ctx.logger?.info ?? console.log).call(ctx.logger ?? console, msg)
 
+  // Drain operator notices onto the next tool result of the owning session
+  // (queue + formatter live at module scope, above). Registered first, so
+  // this listener is the outermost: the notice block lands after every other
+  // steering append on the result.
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    try {
+      if (decision?.kind !== 'accept' || decision.value !== undefined) return decision
+      const text = takeNotices(exec.agent?.session)
+      if (!text) return decision
+      const content = decision.content ?? result?.content
+      if (!Array.isArray(content)) return decision
+      return { ...decision, content: [...content, { type: 'text', text }] }
+    } catch {
+      return decision
+    }
+  })
+
   // --- 0a. terse compaction instruction (see terse-summary.js) -------------
   // Swap the core COMPACTION_INSTRUCTION (final user message of the summarizer
   // call) for the terse variant: text-only role line, running tallies, copy-only
@@ -880,11 +938,13 @@ function body(ctx, config) {
     const policy = corePolicy(compaction.config, agent.session.requestHeader?.()?.config)
     const capped = policy && headroomCappedTrigger(contextWindow, policy)
     if (!capped) return
-    warn(`cognitex: compaction-basic will auto-compact at <=${capped.triggerPercent}% `
+    const msg = `cognitex: compaction-basic will auto-compact at <=${capped.triggerPercent}% `
       + `(~${capped.triggerTokens} tokens) of this model's ${contextWindow}-token window, not `
       + `${policy.thresholdRatio * 100}%: its headroomTokens (${policy.headroomTokens}) is sized for `
       + `large hosted windows. Set headroomTokens: ${capped.suggestedHeadroom} on the preset's `
-      + 'compaction-basic row, or leave cognitex\'s summaryMaxTokens on.')
+      + 'compaction-basic row, or leave cognitex\'s summaryMaxTokens on.'
+    warn(msg)
+    queueNotice(agent.session, msg)
   }
 
   // --- 3. batched masking of stale tool output (see mask.js) -------------
@@ -1019,8 +1079,15 @@ function body(ctx, config) {
   // a lower value the request or the adapter's model entry already has.
   // Canary state shared by the agent/request handler below and the pre-step
   // counter (see createCapCanary). Null when the cap is off.
+  // The session currently stepping (set by the pre-step handler below): the
+  // canaries fire from there, so their notices ride that chat's next result.
+  let steppingSession
   const capCanary = maxOutputTokens === false ? null : createCapCanary({
-    warn: () => warn('cognitex: the agent/request hook has not fired across several steps — the reply-reserve cap (maxOutputTokens) is INACTIVE. dsh deprecated this hook with no per-request replacement; if it was removed, requests no longer carry the output reserve and compaction-basic\'s trigger math changes. Check that requests still carry a maxTokens reserve.'),
+    warn: () => {
+      const msg = 'cognitex: the agent/request hook has not fired across several steps — the reply-reserve cap (maxOutputTokens) is INACTIVE. dsh deprecated this hook with no per-request replacement; if it was removed, requests no longer carry the output reserve and compaction-basic\'s trigger math changes. Check that requests still carry a maxTokens reserve.'
+      warn(msg)
+      queueNotice(steppingSession, msg)
+    },
   })
   if (maxOutputTokens !== false) {
     ctx.on('agent/request', async (payload, next) => {
@@ -1047,7 +1114,11 @@ function body(ctx, config) {
   // terse swap stops matching and summaries quietly revert to verbose. Warn
   // once when compaction requests flow but none matched the marker.
   const terseCanary = createTerseCanary({
-    warn: () => warn('cognitex: compaction requests are flowing but none carried the known compaction instruction marker — the terse-summary swap is INACTIVE (core reworded the instruction?). Summaries will use the verbose core instruction until this is updated.'),
+    warn: () => {
+      const msg = 'cognitex: compaction requests are flowing but none carried the known compaction instruction marker — the terse-summary swap is INACTIVE (core reworded the instruction?). Summaries will use the verbose core instruction until this is updated.'
+      warn(msg)
+      queueNotice(steppingSession, msg)
+    },
   })
 
   // --- 5. bash cap (see reads.js) -----------------------------------------
@@ -1171,7 +1242,11 @@ function body(ctx, config) {
             ...(parent ? { lineage: parent } : {}),
           }))
           if (ok) info(`cognitex: task anchor scaffolded at ${path}`)
-          else warn(`cognitex: could not write the task anchor at ${path}`)
+          else {
+            const msg = `cognitex: could not write the task anchor at ${path}`
+            warn(msg)
+            queueNotice(session, msg)
+          }
         }
       } else if (sectionBody(parseAnchorSections(existingFile).sections, SEC_GOAL).includes('automatically generated checkpoint')) {
         // Self-heal: a goal that is a compaction checkpoint preamble (early
@@ -1225,9 +1300,15 @@ function body(ctx, config) {
         // raises the level so verdicts become visible without tracing.
         const kept = `${liveIds.length - survival.idsLost.length}/${liveIds.length}`
         if (survival.ok) info(`cognitex: compaction survived — goal kept, ${kept} recall ids still named in the summary`)
-        else warn(`cognitex: compaction summary check FAILED — goal ${survival.goalLost ? 'LOST' : 'kept'}, ${kept} recall ids still named in the summary`)
+        else {
+          const msg = `cognitex: compaction summary check FAILED — goal ${survival.goalLost ? 'LOST' : 'kept'}, ${kept} recall ids still named in the summary`
+          warn(msg)
+          queueNotice(agent.session, msg)
+        }
         if (survival.idsLost.length > 0) {
-          warn(`cognitex: recall ids no longer named by the summary: ${survival.idsLost.join(', ')} (still recallable via recall_output; the anchor injection below re-lists them)`)
+          const msg = `cognitex: recall ids no longer named by the summary: ${survival.idsLost.join(', ')} (still recallable via recall_output; the anchor injection below re-lists them)`
+          warn(msg)
+          queueNotice(agent.session, msg)
         }
         st.lastInjectStep = step
         return compactionAnchorText(file, liveIds)
@@ -1326,7 +1407,9 @@ function body(ctx, config) {
     try {
       applyLoopGuard(ctx, config.loopGuard ?? {}, guardRegistry)
     } catch (error) {
-      warn(`cognitex: loop guard failed to start: ${error instanceof Error ? error.message : String(error)}`)
+      const msg = `cognitex: loop guard failed to start: ${error instanceof Error ? error.message : String(error)}`
+      warn(msg)
+      queueNotice(null, msg) // no session yet; rides the next tool result
     }
   }
 
@@ -1412,7 +1495,7 @@ function body(ctx, config) {
                 if (tight) {
                   const line = bigOutputsLine(exec.agent.session, mask)
                   if (line) {
-                    tightLine = `[pool tight: ${line} — curate them now if you are done with them]`
+                    tightLine = `[cognitex: pool tight — ${line} — curate them now if you are done with them]`
                     st.tightNudged = true
                   }
                 }
@@ -1433,6 +1516,7 @@ function body(ctx, config) {
   // masked history (same ordering trick as dsh-compaction-policy).
   ctx.on('agent/pre-step', async ({ agent, step, signal }, next) => {
     if (!agent || signal?.aborted) return next()
+    steppingSession = agent.session // canaries queue their notices onto this chat
     let compaction
     let contextWindow
     try {
@@ -1449,7 +1533,9 @@ function body(ctx, config) {
       installTerseSummarizer(ctx, config.terseSummary !== false)
       terseCanary.check()
     } catch (error) {
-      warn(`cognitex: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
+      const msg = `cognitex: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`
+      warn(msg)
+      queueNotice(agent.session, msg)
     }
 
     // Anchor bookkeeping runs first (before any compaction): scaffold on the
@@ -1465,7 +1551,9 @@ function body(ctx, config) {
     try {
       anchorHooks.tick(agent, step, wasBoundary)
     } catch (error) {
-      warn(`cognitex: anchor tick failed: ${error instanceof Error ? error.message : String(error)}`)
+      const msg = `cognitex: anchor tick failed: ${error instanceof Error ? error.message : String(error)}`
+      warn(msg)
+      queueNotice(agent.session, msg)
     }
 
     // Safe point: compact past safeRatio. On a shared KV pool also compact at
@@ -1494,7 +1582,9 @@ function body(ctx, config) {
       if (result?.compacted) anchorHooks.compacted(agent)
     } catch (error) {
       // Never break the turn: core's own pressure trigger is still the backstop.
-      warn(`cognitex: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`)
+      const msg = `cognitex: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`
+      warn(msg)
+      queueNotice(agent.session, msg)
     }
     return next()
   }, { prepend: true })

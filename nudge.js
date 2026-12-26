@@ -24,5 +24,5 @@ export function nextNudge(state, percentUsed, { threshold, within, step }, bound
   state.level = level
   const t = Math.round(threshold * 100)
   const past = percentUsed >= t ? ` — past the ${t}% threshold` : ` (compaction threshold ${t}%)`
-  return `[context ${percentUsed}%${past}. If your job is finished, call compact_now; otherwise ignore this.]`
+  return `[cognitex: context ${percentUsed}%${past}. If your job is finished, call compact_now; otherwise ignore this.]`
 }

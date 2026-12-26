@@ -970,7 +970,7 @@ main().catch((error) => {
   const o = { threshold: 0.8, within: 0.15, step: 0.05 }
   const st = { level: -1 }
   assert.equal(nextNudge(st, 60, o), undefined, 'below band: silent')
-  assert.match(nextNudge(st, 66, o), /66%.*compact_now/, 'enters band: nudge')
+  assert.match(nextNudge(st, 66, o), /^\[cognitex: context 66%.*compact_now/, 'nudge is labeled [cognitex:]')
   assert.equal(nextNudge(st, 68, o), undefined, 'same band: silent')
   assert.match(nextNudge(st, 71, o), /71%/, 'next step: nudge')
   assert.match(nextNudge(st, 82, o), /past the 80%/, 'past threshold says so')
@@ -1408,6 +1408,31 @@ console.log('anchor research-gap tests ok')
   assert.equal(healthy.check(), false, 'hook firing: never warns')
   assert.equal(warnings, 1, 'no extra warning')
   console.log('cap canary ok')
+}
+
+// Operator notices: warn()-class events also queue a labeled chat block so
+// the operator sees them (2026-12-26 INVISIBLE-OUTPUTS fix).
+{
+  const { queueNotice, takeNotices } = await import('./index.js')
+  const session = { id: 'test-notice-session' }
+  assert.equal(takeNotices(session), undefined, 'nothing queued: no notice')
+  queueNotice(session, 'cognitex: anchor write failed')
+  queueNotice(session, 'cognitex: loop guard died')
+  const block = takeNotices(session)
+  assert.ok(block.startsWith('[cognitex notice —'), 'labeled notice block')
+  assert.ok(block.includes('anchor write failed'), 'first notice in block')
+  assert.ok(block.includes('loop guard died'), 'second notice in block')
+  assert.ok(!block.includes('cognitex:'), 'cognitex: prefix stripped from messages')
+  assert.equal(takeNotices(session), undefined, 'drained: no repeat')
+  // Cap: a stuck warning loop must not flood chat.
+  for (let i = 0; i < 10; i += 1) queueNotice(session, `cognitex: spam ${i}`)
+  const capped = takeNotices(session)
+  assert.ok(capped.split('|').length <= 5, 'capped at 5 notices per block')
+  // Global notices (no session) ride the next result of any chat.
+  queueNotice(null, 'cognitex: loop guard failed to start')
+  const global = takeNotices({ id: 'any-session' })
+  assert.ok(global?.includes('loop guard failed to start'), 'global notice delivered')
+  console.log('operator notices ok')
 }
 
 // pressure memo: same seq = cached state, new seq = re-read; stateOf is only
@@ -1857,7 +1882,7 @@ console.log('anchor research-gap tests ok')
   assert.equal(d.hard, 0.85)
   assert.equal(d.after, 4)
   assert.equal(d.minChars, 2000)
-  assert.equal(d.bash, 4000)
+  assert.equal(d.bash, 8000)
   assert.equal(d.reply, 16384)
   const o = effectiveConfig({ safePointRatio: 0.7, mask: { afterSteps: 6 }, hardRatio: false, nudge: { within: 0.2 } })
   assert.equal(o.safe, 0.7)
