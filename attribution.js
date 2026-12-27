@@ -36,13 +36,21 @@ const USER_AUTHORED_SOURCES = new Set([
 /** Marker shared with cognitex's task-anchor framing — prevents double-framing. */
 export const NOT_FROM_USER_MARKER = 'NOT sent by the user'
 
-/** @param {unknown} content - a dsh message content block array */
+/** @param {unknown} content - a dsh message content block array (bare strings tolerated) */
 function textOf(content) {
+  if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
   return content
     .filter(b => b && b.type === 'text' && typeof b.text === 'string')
     .map(b => b.text)
     .join('')
+}
+
+/** Content blocks of a message; a bare string is wrapped (2026-12-27 review). */
+function blocksOf(content) {
+  if (Array.isArray(content)) return content
+  if (typeof content === 'string') return [{ type: 'text', text: content }]
+  return []
 }
 
 /**
@@ -86,7 +94,7 @@ export function noticePrefix(kind) {
 export function labelMessage(message, makeUserMessage) {
   if (!needsNoticeLabel(message)) return message
   return makeUserMessage({
-    content: [{ type: 'text', text: noticePrefix(message.source?.kind) }, ...message.content],
+    content: [{ type: 'text', text: noticePrefix(message.source?.kind) }, ...blocksOf(message.content)],
     source: message.source,
   })
 }

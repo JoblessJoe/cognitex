@@ -101,7 +101,7 @@ Four tools: `compact_now` and `context_status` are no-argument, `curate` takes i
 
 - Watches `todo_write`. When an item flips to `completed`, that's a finished step: a safe place
   to cut.
-- If usage is past `safePointRatio` (default **0.8**) at that moment, it first hides stale tool
+- If usage is past `safePointRatio` (default **0.65**) at that moment, it first hides stale tool
   output. Only if that is not enough does the next step start on compacted history. Same
   `compactRegion()` path as `compact_now`.
 - Compaction keeps the newest ~16% of the window verbatim (the engine's own `retainRatio`), so
@@ -113,7 +113,7 @@ Four tools: `compact_now` and `context_status` are no-argument, `curate` takes i
   ```yaml
   - id: tool-compact-now
     config:
-      safePointRatio: 0.8   # or false to disable
+      safePointRatio: 0.65   # or false to disable
   ```
 
 **Hiding stale tool output** (idea from `@maskpoint/dsh`, and JetBrains'
@@ -145,10 +145,10 @@ context, and hiding old output works about as well as a summary at half the cost
   same room. dsh's DeepSeek adapter reserves 256,000 by default. The plugin caps it per request and
   never raises a lower value you already set.
 
-**Bash cap** (`bashMaxChars`, default 4,000; `bashCap`, default `"head-tail"`)
+**Bash cap** (`bashMaxChars`, default 8,000; `bashCap`, default `"head-tail"`)
 
 - One `bash`/`job_output` result longer than the cap is cut; the full output is always saved under
-  `$TMPDIR/smart-compaction-output/` and the marker names the file, telling the model to use the `read` or `grep` tool on it (with `offset` to page) — not
+  `$TMPDIR/cognitex-output/` and the marker names the file, telling the model to use the `read` or `grep` tool on it (with `offset` to page) — not
   `bash`, whose sandbox may have a separate `/tmp` — so nothing is lost and the command is not re-run.
 - `head-tail` keeps the head and the tail (errors and exit codes land at the end).
 - `errors` keeps only the lines that look like failures (regex configurable via
@@ -346,10 +346,10 @@ All optional, in your profile's `cordis.patch.yml`:
 ```yaml
 - id: tool-compact-now
   config:
-    safePointRatio: 0.8        # compact after a finished todo past this; false = off
+    safePointRatio: 0.65       # compact after a finished todo past this; false = off
     hardRatio: 0.85            # compact at ANY step past this, even mid-task; false = off
     nudge:                     # reminder on tool results near the threshold; false = off
-      threshold: 0.8           # default: safePointRatio
+      threshold: 0.65          # default: safePointRatio
       within: 0.15             # start this far below the threshold
       step: 0.05               # then again every 5%
     summaryMaxTokens: 16384    # engine headroom + summary cap; false = leave the engine alone

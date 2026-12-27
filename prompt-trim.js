@@ -21,11 +21,17 @@ export function trimAssembly(assembly, options) {
   const drop = new Set(options.dropSections ?? [])
   const replace = options.sections ?? {}
   const cut = (entry, max, kind) => {
-    if (!max || entry.text.length <= max) return entry
+    // `prompt` config is not in the zod schema (extra keys stay legal), so a
+    // mistyped value (true, {}, a string) reaches here unvalidated. Only a
+    // real number cuts; anything else leaves the entry alone instead of
+    // silently slicing to a garbage length (2026-12-27 review). Booleans are
+    // rejected explicitly: Number(true) === 1 would cut to one character.
+    if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0 || entry.text.length <= max) return entry
+    const limit = max
     return {
       ...entry,
-      text: `${entry.text.slice(0, max).trimEnd()}\n[cognitex: ${kind} "${entry.name}" cut here to save `
-        + `context; ${(entry.text.length - max).toLocaleString('en-US')} more characters not shown.]`,
+      text: `${entry.text.slice(0, limit).trimEnd()}\n[cognitex: ${kind} "${entry.name}" cut here to save `
+        + `context; ${(entry.text.length - limit).toLocaleString('en-US')} more characters not shown.]`,
     }
   }
   return {

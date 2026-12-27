@@ -860,6 +860,24 @@ async function main() {
     assert.deepEqual(trimAssembly(assembly, {}).sections, assembly.sections, 'default: nothing cut')
   }
 
+  // trimAssembly: a mistyped cap (not in the zod schema; extra keys stay legal)
+  // must leave the entry alone, never slice to a garbage length (2026-12-27 review).
+  {
+    const assembly = {
+      sections: [{ name: 'persona', text: 'x'.repeat(500) }],
+      contexts: [{ name: 'agents-md', text: 'y'.repeat(500) }],
+      variables: {},
+    }
+    for (const bad of [true, {}, NaN, 'abc', -5, 0]) {
+      const out = trimAssembly(assembly, { maxSectionChars: bad, maxContextChars: bad })
+      assert.equal(out.sections[0].text.length, 500, `maxSectionChars ${String(bad)}: untouched`)
+      assert.equal(out.contexts[0].text.length, 500, `maxContextChars ${String(bad)}: untouched`)
+    }
+    // A numeric string is a mistyped value (config is unvalidated) -> untouched.
+    const str = trimAssembly(assembly, { maxSectionChars: '100' })
+    assert.equal(str.sections[0].text.length, 500, 'numeric-string cap: untouched')
+  }
+
   // compactRange: never writes to the session before compacting (PR #1).
   // A message appended mid-tool-call breaks tool_calls -> tool pairing.
   {
@@ -988,7 +1006,7 @@ main().catch((error) => {
 {
   const {
     anchorPath, firstUserText, currentTodos, currentStep, completedCountOf,
-    parseAnchorSections, renderAnchorFile, renderAnchorInjection,
+    parseAnchorSections, renderAnchorFile, renderAnchorInjection, replaceAnchorSection,
     writeAnchorFile, readAnchorFile, createStallTracker,
     SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_CURRENT, SEC_DECISIONS,
   } = await import('./anchor.js')
@@ -1054,6 +1072,32 @@ main().catch((error) => {
     // Goal truncation for very long first messages.
     const long = renderAnchorFile({ existing: null, goalText: 'x'.repeat(5000), todos: [], step: 1, now: 0 })
     assert.ok(long.includes('[truncated]'), 'long goal truncated')
+  }
+
+  // 2026-12-27 review regressions: non-canonical sections survive re-render,
+  // and a checkpoint-phrase Goal is only healed when a replacement exists.
+  {
+    const todos = [{ content: 'a', status: 'in_progress' }]
+    // A Goal body carrying its own `## ` headings re-parses into extra
+    // sections; they must survive every re-render (was: silently dropped).
+    const first = renderAnchorFile({ existing: null, goalText: 'do the thing\n\n## Background\nthe thing matters', todos, step: 1, now: 0 })
+    assert.ok(first.includes('## Background'), 'extra section written')
+    const second = renderAnchorFile({ existing: first, goalText: 'do the thing', todos, step: 2, now: 1 })
+    assert.ok(second.includes('the thing matters'), 'extra section survives re-render')
+    // A hand-edited custom section survives too.
+    const edited = `${first}\n## Notes\nuser note stays\n`
+    const third = renderAnchorFile({ existing: edited, goalText: 'do the thing', todos, step: 3, now: 2 })
+    assert.ok(third.includes('user note stays'), 'custom section survives re-render')
+    // replaceAnchorSection keeps non-canonical sections as well.
+    const replaced = replaceAnchorSection(third, SEC_WHY, 'new why')
+    assert.ok(replaced.ok && replaced.text.includes('user note stays'), 'replaceAnchorSection keeps extra sections')
+    // Self-heal must not erase the goal when no replacement text exists.
+    const checkpointGoal = renderAnchorFile({ existing: null, goalText: 'This is an automatically generated checkpoint of earlier work', todos, step: 1, now: 0 })
+    const healed = renderAnchorFile({ existing: checkpointGoal, goalText: null, todos, step: 2, now: 1 })
+    assert.ok(!healed.includes('_(unavailable)_'), 'checkpoint goal kept when no replacement exists')
+    const recaptured = renderAnchorFile({ existing: checkpointGoal, goalText: 'the real goal', todos, step: 2, now: 1 })
+    assert.ok(recaptured.includes('the real goal'), 'checkpoint goal re-captured when replacement exists')
+    assert.ok(!recaptured.includes('automatically generated checkpoint'), 'checkpoint text gone after re-capture')
   }
 
   // parseAnchorSections round-trips through render.
@@ -1952,6 +1996,13 @@ console.log('anchor research-gap tests ok')
   assert.deepEqual(labeled.content[1], original.content[0], 'original text block intact')
   assert.deepEqual(labeled.content[2], original.content[1], 'non-text blocks intact')
   assert.equal(labelMessage(msg('user', 'untouched'), () => { throw new Error('must not run') }).content[0].text, 'untouched', 'user message passes through')
+  // 2026-12-27 review: a bare-string content (defensive; dsh always sends
+  // blocks) is labeled instead of silently skipped.
+  const stringy = { role: 'user', source: { kind: 'agent-instructions' }, content: 'injected text' }
+  assert.equal(needsNoticeLabel(stringy), true, 'string content is labelable')
+  const labeledStringy = labelMessage(stringy, init => init)
+  assert.ok(labeledStringy.content[0].text.startsWith('[harness-injected system notice — source: agent-instructions;'), 'string-content prefix leads')
+  assert.deepEqual(labeledStringy.content[1], { type: 'text', text: 'injected text' }, 'string content wrapped as a text block, not dropped')
   assert.ok(noticePrefix('subagent-settled').includes('source: subagent-settled'))
 
   // Surface walk: unlabeled injections get model-only labeled replacements;
