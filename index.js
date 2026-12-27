@@ -80,7 +80,7 @@ export const Config = z.object({
     readTools: z.array(z.string()).default([...DEFAULT_READ_TOOLS]),
     writeTools: z.array(z.string()).default([...DEFAULT_WRITE_TOOLS]),
   })).volatile().description('Hide old, big tool output (recallable). false = never.'),
-  bashMaxChars: off(z.natural().min(500)).volatile().description('Cut one bash result longer than this. Default 8000; false = no cap.'),
+  bashMaxChars: off(z.natural().min(1000)).volatile().description('Cut one bash result longer than this. Default 8000; false = no cap.'),
   bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
   bashCapPatterns: z.string().volatile().description('Regex for error lines when bashCap is "errors".'),
   maxOutputTokens: off(z.natural().min(1024)).volatile().description('Reply reserve per request. Default 16384; false = leave as is.'),
@@ -414,10 +414,12 @@ export function takeNotices(session) {
 
 // Seed the recall log from the persisted snapshot once per process (F2). A
 // corrupt/missing file simply starts fresh (loadRecallLogSnapshot never
-// throws). Seq collisions across sessions are harmless: a session only ever
-// recalls ids it masked itself, and masking that seq overwrites any stale row.
+// throws). Rows keep their masking-session binding (`session`, 2026-12-27
+// review): a recall of a bare seq this session never masked does not bump
+// another session's count. Pre-fix snapshots have no binding and still count
+// (legacy behavior, one process generation).
 for (const entry of loadRecallLogSnapshot()) {
-  if (!recallLog.has(entry.seq)) recallLog.set(entry.seq, { name: entry.name, count: entry.count, masked: entry.masked })
+  if (!recallLog.has(entry.seq)) recallLog.set(entry.seq, { name: entry.name, count: entry.count, masked: entry.masked, ...(entry.session ? { session: entry.session } : {}) })
 }
 
 /** Throttled recall-log snapshot save (F2). Forced on every masking batch. */
@@ -468,9 +470,12 @@ function body(ctx, config) {
   }
   const routeOf = session => session.requestContext?.()
   // Room each running chat keeps free on a shared pool: its reply, or a compaction summary.
+  // `false` means "off" — the cap is disabled, so the reply takes no pool room
+  // (2026-12-27 review: the old code reserved the default size anyway,
+  // contradicting false=off). A missing value falls back to the default.
   const poolReserve = Math.max(
-    config.maxOutputTokens === false ? DEFAULT_MAX_OUTPUT_TOKENS : config.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-    config.summaryMaxTokens === false ? DEFAULT_SUMMARY_MAX_TOKENS : config.summaryMaxTokens ?? DEFAULT_SUMMARY_MAX_TOKENS,
+    config.maxOutputTokens === false ? 0 : config.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    config.summaryMaxTokens === false ? 0 : config.summaryMaxTokens ?? DEFAULT_SUMMARY_MAX_TOKENS,
   )
 
   /** This chat's share of a shared KV pool, or undefined when its model has none. */
@@ -673,15 +678,21 @@ function body(ctx, config) {
       const result = recallToolOutput(exec.agent.session, args.id)
       // T6: the recall log is the policy's only state. Count a recall only for
       // a result we actually masked (its id is in the log); an id that was never
-      // hidden has nothing for the policy to learn from.
+      // hidden has nothing for the policy to learn from. The row's `session`
+      // binding (2026-12-27 review) keeps another session recalling the same
+      // bare seq number from bumping this class's count; unbound legacy rows
+      // (pre-fix snapshots) still count.
       const seq = result.seq !== undefined ? result.seq : parseSeq(args.id)
+      const sessionId = exec.agent.session.id
       if (seq !== undefined && recallLog.has(seq)) {
         const entry = recallLog.get(seq)
-        // Re-insert so a just-read-back id is the freshest entry and survives
-        // pruneRecallLog's eviction longest (LRU).
-        recallLog.delete(seq)
-        recallLog.set(seq, { ...entry, count: entry.count + 1 })
-        saveRecallLogSnapshotThrottled()
+        if (entry.session === undefined || entry.session === sessionId) {
+          // Re-insert so a just-read-back id is the freshest entry and survives
+          // pruneRecallLog's eviction longest (LRU).
+          recallLog.delete(seq)
+          recallLog.set(seq, { ...entry, count: entry.count + 1 })
+          saveRecallLogSnapshotThrottled()
+        }
       }
       return result
     },
@@ -994,7 +1005,11 @@ function body(ctx, config) {
       const calls = toolCallsById(session)
       for (const c of candidates) {
         const name = c.name ?? toolNameForCalls(calls, c.message)
-        if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true })
+        // `session` binds the row to the masking session: seqs are small ints
+        // and every session has its own seq 42, so a recall of an id this
+        // session never masked must not bump another session's count
+        // (2026-12-27 review).
+        if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true, ...(session.id ? { session: session.id } : {}) })
       }
       pruneRecallLog(recallLog)
       // A masking batch is rare and worth a snapshot regardless of throttle (F2).
@@ -1347,14 +1362,16 @@ function body(ctx, config) {
         const st = exec.agent && anchorState.get(exec.agent)
         if (!st || exec.name === 'compact_now' || exec.name === 'context_status') return decision
         if (decision?.kind !== 'accept' || decision.value !== undefined || result?.isError) return decision
-        const next = st.step + 1
-        const stall = st.stalled && next - st.lastStallInject >= anchorCfg.stallSteps
-        if (!stall && next - st.lastInjectStep < anchorCfg.everySteps) return decision
+        // Renamed from `next` (2026-12-27 review): it shadowed the waterfall's
+        // `next()` continuation, a readability trap if anyone adds a later path.
+        const nextStep = st.step + 1
+        const stall = st.stalled && nextStep - st.lastStallInject >= anchorCfg.stallSteps
+        if (!stall && nextStep - st.lastInjectStep < anchorCfg.everySteps) return decision
         const content = decision.content ?? result?.content
         const file = readAnchorFile(anchorOf(exec.agent))
         if (!Array.isArray(content) || file === null) return decision
-        st.lastInjectStep = next
-        if (stall) st.lastStallInject = next
+        st.lastInjectStep = nextStep
+        if (stall) st.lastStallInject = nextStep
         const text = stall
           ? renderAnchorInjection(file, { mode: 'stall', stalledSteps: st.stall.stalledSteps, completed: st.lastCompleted })
           : renderAnchorInjection(file, { mode: 'periodic' })
@@ -1700,7 +1717,7 @@ export function logCuratedMasks(recallLog, session, toDrop) {
   const calls = toolCallsById(session)
   for (const c of toDrop) {
     const name = toolNameForCalls(calls, c.message)
-    if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true })
+    if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true, ...(session.id ? { session: session.id } : {}) })
   }
   pruneRecallLog(recallLog)
 }
@@ -1933,7 +1950,7 @@ export function rehydrationHint(recallIds) {
  * the original untouched. Never throws: a missing or non-array `content` (or a
  * `capBashText` that yields nothing) just returns the decision as-is, so the
  * hook can rely on it and still wrap the call in a try/catch as a backstop.
- * @param {{ name?: string, callId?: string }} exec
+ * @param {{ name?: string, callId?: string, agent?: { session?: { id?: string } } }} exec
  * @param {{ isError?: boolean, content?: unknown }} result
  * @param {any} decision
  * @param {{ maxChars: number, mode: string, patterns?: RegExp }} options
@@ -1947,7 +1964,7 @@ export function capBashDecision(exec, result, decision, options) {
   if (!Array.isArray(content)) return decision
   const text = content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
   if (text.length <= options.maxChars) return decision
-  const capped = capBashText(text, options.maxChars, saveFullOutput(exec.callId, text), {
+  const capped = capBashText(text, options.maxChars, saveFullOutput(exec.callId, text, sessionPrefixOf(exec)), {
     mode: options.mode,
     ...(options.patterns !== undefined ? { patterns: options.patterns } : {}),
   })
@@ -2019,13 +2036,32 @@ export function reapFullOutputDir(dir, { maxAgeMs = FULL_OUTPUT_MAX_AGE_MS, now 
   return removed
 }
 
+// Reaping the saved-output directory is O(files) per scan; doing it on every
+// capped bash call grew with uptime for no benefit (2026-12-27 review). The
+// age bound is 48 h, so at most one scan per hour is plenty.
+let lastFullOutputReap = 0
+const FULL_OUTPUT_REAP_THROTTLE_MS = 3_600_000
+
+/** Filename prefix that keeps two sessions' saved outputs apart (2026-12-27 review). */
+function sessionPrefixOf(exec) {
+  const id = exec?.agent?.session?.id
+  return typeof id === 'string' && id !== '' ? `s-${id.replace(/[^\w.-]/g, '_')}-` : ''
+}
+
 /** Save an uncapped bash output so the model can grep it later; undefined if the write fails. */
-function saveFullOutput(callId, text) {
+function saveFullOutput(callId, text, sessionPrefix = '') {
   try {
     const dir = join(tmpdir(), 'cognitex-output')
     mkdirSync(dir, { recursive: true })
-    reapFullOutputDir(dir)
-    const file = join(dir, `${String(callId).replace(/[^\w.-]/g, '_')}.txt`)
+    const now = Date.now()
+    if (now - lastFullOutputReap >= FULL_OUTPUT_REAP_THROTTLE_MS) {
+      lastFullOutputReap = now
+      reapFullOutputDir(dir, { now })
+    }
+    // Session prefix: callIds are per-session and two sessions can collide on
+    // the same id; without the prefix the marker would point the model at the
+    // other session's content (2026-12-27 review).
+    const file = join(dir, `${sessionPrefix}${String(callId).replace(/[^\w.-]/g, '_')}.txt`)
     writeFileSync(file, text)
     return file
   } catch {

@@ -842,6 +842,15 @@ async function main() {
     assert.ok(isMasked([{ type: 'text', text: hidden }]))
     assert.deepEqual(supersededReads(session, { minChars: 100, isMasked }), [], 'not hidden twice')
     assert.equal(recallToolOutput(session, session.surface.nodes[2]).text, lines(1, 50))
+
+    // 2026-12-27 review: `edit` counts as a write tool (DEFAULT_WRITE_TOOLS
+    // includes it), so a read superseded by an edit of the same file is found.
+    const edited = makeLiveSession([
+      assistant(call('e1', 'read', { file_path: 'a.js' })), result('e1', lines(1, 50)),
+      assistant(call('e2', 'edit', { file_path: 'a.js', old_string: 'a', new_string: 'b' })), result('e2', 'edited'),
+    ])
+    const foundEdit = supersededReads(edited, { minChars: 100, isMasked })
+    assert.deepEqual(foundEdit.map(f => [f.seq, f.reason]), [[1, 'rewritten']], 'edit of the same file supersedes its read')
   }
 
   console.log('prompt-trim: drop, replace, cut with a visible note...')
@@ -858,6 +867,24 @@ async function main() {
     assert.ok(out.contexts[0].text.includes('900 more characters not shown'))
     assert.equal(assembly.sections.length, 3, 'input untouched')
     assert.deepEqual(trimAssembly(assembly, {}).sections, assembly.sections, 'default: nothing cut')
+  }
+
+  // trimAssembly: a mistyped cap (not in the zod schema; extra keys stay legal)
+  // must leave the entry alone, never slice to a garbage length (2026-12-27 review).
+  {
+    const assembly = {
+      sections: [{ name: 'persona', text: 'x'.repeat(500) }],
+      contexts: [{ name: 'agents-md', text: 'y'.repeat(500) }],
+      variables: {},
+    }
+    for (const bad of [true, {}, NaN, 'abc', -5, 0]) {
+      const out = trimAssembly(assembly, { maxSectionChars: bad, maxContextChars: bad })
+      assert.equal(out.sections[0].text.length, 500, `maxSectionChars ${String(bad)}: untouched`)
+      assert.equal(out.contexts[0].text.length, 500, `maxContextChars ${String(bad)}: untouched`)
+    }
+    // A numeric string is a mistyped value (config is unvalidated) -> untouched.
+    const str = trimAssembly(assembly, { maxSectionChars: '100' })
+    assert.equal(str.sections[0].text.length, 500, 'numeric-string cap: untouched')
   }
 
   // compactRange: never writes to the session before compacting (PR #1).
@@ -988,7 +1015,7 @@ main().catch((error) => {
 {
   const {
     anchorPath, firstUserText, currentTodos, currentStep, completedCountOf,
-    parseAnchorSections, renderAnchorFile, renderAnchorInjection,
+    parseAnchorSections, renderAnchorFile, renderAnchorInjection, replaceAnchorSection,
     writeAnchorFile, readAnchorFile, createStallTracker,
     SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_CURRENT, SEC_DECISIONS,
   } = await import('./anchor.js')
@@ -1054,6 +1081,32 @@ main().catch((error) => {
     // Goal truncation for very long first messages.
     const long = renderAnchorFile({ existing: null, goalText: 'x'.repeat(5000), todos: [], step: 1, now: 0 })
     assert.ok(long.includes('[truncated]'), 'long goal truncated')
+  }
+
+  // 2026-12-27 review regressions: non-canonical sections survive re-render,
+  // and a checkpoint-phrase Goal is only healed when a replacement exists.
+  {
+    const todos = [{ content: 'a', status: 'in_progress' }]
+    // A Goal body carrying its own `## ` headings re-parses into extra
+    // sections; they must survive every re-render (was: silently dropped).
+    const first = renderAnchorFile({ existing: null, goalText: 'do the thing\n\n## Background\nthe thing matters', todos, step: 1, now: 0 })
+    assert.ok(first.includes('## Background'), 'extra section written')
+    const second = renderAnchorFile({ existing: first, goalText: 'do the thing', todos, step: 2, now: 1 })
+    assert.ok(second.includes('the thing matters'), 'extra section survives re-render')
+    // A hand-edited custom section survives too.
+    const edited = `${first}\n## Notes\nuser note stays\n`
+    const third = renderAnchorFile({ existing: edited, goalText: 'do the thing', todos, step: 3, now: 2 })
+    assert.ok(third.includes('user note stays'), 'custom section survives re-render')
+    // replaceAnchorSection keeps non-canonical sections as well.
+    const replaced = replaceAnchorSection(third, SEC_WHY, 'new why')
+    assert.ok(replaced.ok && replaced.text.includes('user note stays'), 'replaceAnchorSection keeps extra sections')
+    // Self-heal must not erase the goal when no replacement text exists.
+    const checkpointGoal = renderAnchorFile({ existing: null, goalText: 'This is an automatically generated checkpoint of earlier work', todos, step: 1, now: 0 })
+    const healed = renderAnchorFile({ existing: checkpointGoal, goalText: null, todos, step: 2, now: 1 })
+    assert.ok(!healed.includes('_(unavailable)_'), 'checkpoint goal kept when no replacement exists')
+    const recaptured = renderAnchorFile({ existing: checkpointGoal, goalText: 'the real goal', todos, step: 2, now: 1 })
+    assert.ok(recaptured.includes('the real goal'), 'checkpoint goal re-captured when replacement exists')
+    assert.ok(!recaptured.includes('automatically generated checkpoint'), 'checkpoint text gone after re-capture')
   }
 
   // parseAnchorSections round-trips through render.
@@ -1578,6 +1631,12 @@ console.log('anchor research-gap tests ok')
   const log = new Map()
   logCuratedMasks(log, session, [{ seq: 1, message: session.deriveEventMessage(session.eventAt(1)) }])
   assert.deepEqual(log.get(1), { name: 'bash', count: 0, masked: true }, 'curated drop logged like a masked one')
+  // 2026-12-27 review: a session with an id binds its rows to that id, so a
+  // recall from another session of the same bare seq cannot bump the count.
+  const idSession = { ...session, id: 'sess-A' }
+  const boundLog = new Map()
+  logCuratedMasks(boundLog, idSession, [{ seq: 1, message: session.deriveEventMessage(session.eventAt(1)) }])
+  assert.equal(boundLog.get(1).session, 'sess-A', 'row bound to the masking session')
   console.log('B4 logCuratedMasks ok')
 }
 
@@ -1747,6 +1806,85 @@ console.log('anchor research-gap tests ok')
   console.log('W11 soft dead-clear ok')
 }
 
+// loop-guard apply() wiring (2026-12-27 review): the pure-core tests above
+// never exercise the hook layer — warn-append on post-execute, the failure
+// tally driven by result.isError, containment of a throwing listener, and
+// the pre-step reset on a fresh user message.
+{
+  const { createGuardRegistry, apply } = await import('./loop-guard.js')
+  const fakeCtx = () => {
+    const handlers = {}
+    // Mirrors cordis's waterfall. Listener arity is per event: pre-execute /
+    // pre-step listeners are (payload, next); post-execute is (exec, result,
+    // next). `next` must ALWAYS be a function or the guard's `await next()`
+    // throws into its own catch. A throwing listener is contained and skipped.
+    const run = async (list, args, fallback) => {
+      let decision
+      for (const h of list ?? []) {
+        try {
+          decision = await h(...args, async () => fallback)
+        } catch { /* dispatcher containment */ }
+      }
+      return decision ?? fallback
+    }
+    return {
+      on(event, fn) { (handlers[event] ??= []).push(fn) },
+      pre: exec => run(handlers['tools/pre-execute'], [exec], { kind: 'accept' }),
+      post: (exec, result) => run(handlers['tools/post-execute'], [exec, result], { kind: 'accept', content: result?.content }),
+      step: payload => run(handlers['agent/pre-step'], [payload], { kind: 'enter', messages: payload.messages }),
+    }
+  }
+  const registry = createGuardRegistry()
+  const agent = {}
+  const opts = { warnOn: 2, denyOn: 3, errorRepeats: 2, window: 15, alternationMin: 4 }
+  const ctx = fakeCtx()
+  apply(ctx, opts, registry)
+  const call = (name, args) => ({ agent, name, arguments: args })
+
+  // Warn rung: the 2nd identical call is allowed but carries the steer note.
+  const first = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(first.kind, 'accept', '1st call allowed')
+  const second = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(second.kind, 'accept', '2nd call allowed (warn rung)')
+  const post = await ctx.post(call('grep', { pattern: 'x' }), { content: [{ type: 'text', text: 'out' }], isError: false })
+  assert.ok(post.content.at(-1).text.startsWith('cognitex loop-guard note:'), 'warn note appended to the result')
+  // Third call denies through pre-execute.
+  const third = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(third.kind, 'deny', '3rd identical call denied')
+  assert.ok(third.reason.startsWith('cognitex loop-guard:'), 'deny reason labeled')
+
+  // Failure tally: a call failing errorRepeats× becomes dead (denied even
+  // though it is not a repeat of a successful call in the window).
+  const flaky = call('bash', { command: 'cat missing.txt' })
+  await ctx.pre(flaky)
+  await ctx.post(flaky, { content: [], isError: true })
+  await ctx.pre(flaky)
+  await ctx.post(flaky, { content: [], isError: true })
+  const deadCall = await ctx.pre(flaky)
+  assert.equal(deadCall.kind, 'deny', 'error-blind deny after repeated failures')
+  assert.ok(deadCall.reason.includes('failed 2 times'), 'deny reason names the failure count')
+
+  // Containment: a throwing pre-execute listener must not break the turn.
+  const badCtx = fakeCtx()
+  badCtx.on('tools/pre-execute', async () => { throw new Error('boom') })
+  apply(badCtx, opts, createGuardRegistry())
+  const through = await badCtx.pre(call('grep', { pattern: 'y' }))
+  assert.equal(through.kind, 'accept', 'throwing listener does not break the call')
+
+  // Pre-step reset: a fresh user message clears strikes.
+  const userStep = await ctx.step({ agent, messages: [{ source: { kind: 'user' } }] })
+  assert.equal(userStep.kind, 'enter', 'pre-step passes through')
+  const afterReset = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(afterReset.kind, 'accept', 'user message resets the strikes')
+  // A checkpoint message does NOT reset (it is not new user intent).
+  await ctx.pre(call('grep', { pattern: 'x' }))
+  await ctx.pre(call('grep', { pattern: 'x' }))
+  await ctx.step({ agent, messages: [{ source: { kind: 'compact-checkpoint' } }] })
+  const stillHot = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(stillHot.kind, 'deny', 'checkpoint message does not reset strikes')
+  console.log('loop-guard apply() wiring ok')
+}
+
 // F2: recall-log snapshot round-trips; corrupt/wrong-shape files start fresh.
 {
   const { loadRecallLogSnapshot, saveRecallLogSnapshot } = await import('./adaptive.js')
@@ -1754,10 +1892,14 @@ console.log('anchor research-gap tests ok')
   const path = join(dir, 'recall-log.json')
   const entries = [
     { seq: 5, name: 'bash', count: 2, masked: true },
-    { seq: 7, name: 'read', count: 0, masked: true },
+    { seq: 7, name: 'read', count: 0, masked: true, session: 'sess-A' },
   ]
   assert.equal(saveRecallLogSnapshot(entries, path), true, 'save ok')
   assert.deepEqual(loadRecallLogSnapshot(path), entries, 'round-trip')
+  // 2026-12-27 review: the session binding survives the round-trip; a binding
+  // of the wrong type is dropped (legacy rows stay unbound and keep counting).
+  assert.equal(saveRecallLogSnapshot([{ seq: 8, name: 'read', count: 0, masked: true, session: 42 }], path), true)
+  assert.deepEqual(loadRecallLogSnapshot(path)[0].session, undefined, 'non-string session binding dropped')
   assert.deepEqual(readdirSync(dir).filter(f => f.includes('.tmp-')), [], 'no tmp left behind')
   // Entries without a name are skipped on save (policy needs the class).
   assert.equal(saveRecallLogSnapshot([{ seq: 1, count: 0 }], path), true)
@@ -1952,6 +2094,13 @@ console.log('anchor research-gap tests ok')
   assert.deepEqual(labeled.content[1], original.content[0], 'original text block intact')
   assert.deepEqual(labeled.content[2], original.content[1], 'non-text blocks intact')
   assert.equal(labelMessage(msg('user', 'untouched'), () => { throw new Error('must not run') }).content[0].text, 'untouched', 'user message passes through')
+  // 2026-12-27 review: a bare-string content (defensive; dsh always sends
+  // blocks) is labeled instead of silently skipped.
+  const stringy = { role: 'user', source: { kind: 'agent-instructions' }, content: 'injected text' }
+  assert.equal(needsNoticeLabel(stringy), true, 'string content is labelable')
+  const labeledStringy = labelMessage(stringy, init => init)
+  assert.ok(labeledStringy.content[0].text.startsWith('[harness-injected system notice — source: agent-instructions;'), 'string-content prefix leads')
+  assert.deepEqual(labeledStringy.content[1], { type: 'text', text: 'injected text' }, 'string content wrapped as a text block, not dropped')
   assert.ok(noticePrefix('subagent-settled').includes('source: subagent-settled'))
 
   // Surface walk: unlabeled injections get model-only labeled replacements;

@@ -221,8 +221,10 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, lineage
   // Goal: verbatim, only ever written once (first write wins; never paraphrased later).
   // Self-heal: a goal that is actually a compaction checkpoint preamble (an
   // early-version bug scaffolded one) is treated as empty and re-captured.
+  // Only when a replacement exists — a substring match alone must never erase
+  // the only durable copy of the goal (2026-12-27 review).
   let goal = get(SEC_GOAL)
-  if (goal.includes('automatically generated checkpoint')) goal = ''
+  if (goal.includes('automatically generated checkpoint') && goalText) goal = ''
   if (!goal && goalText) goal = truncate(goalText, GOAL_MAX_CHARS)
 
   // Why / decisions: preserve whatever is there; fill the template only if empty.
@@ -263,6 +265,14 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, lineage
   pushSection(out, SEC_CURRENT, current)
   pushSection(out, SEC_DECISIONS, decisions || '- _(none recorded)_')
   pushSection(out, SEC_UPDATED, updated)
+  // Preserve non-canonical sections (2026-12-27 review): a Goal body that
+  // contains its own `## ` headings re-parses into extra sections, and a user
+  // may hand-edit any section in — dropping them on every re-render would
+  // silently lose content. They keep their file order, appended after the
+  // canonical six.
+  for (const section of sections) {
+    if (!SECTION_ORDER.includes(section.name)) pushSection(out, section.name, section.body.join('\n').trim())
+  }
   return out.join('\n') + '\n'
 }
 
@@ -298,6 +308,11 @@ export function replaceAnchorSection(text, name, body) {
   for (const section of SECTION_ORDER) {
     const value = section === name ? String(body).trim() : sectionBody(sections, section)
     pushSection(out, section, value ?? '')
+  }
+  // Non-canonical sections survive too (2026-12-27 review), same rule as
+  // renderAnchorFile.
+  for (const section of sections) {
+    if (!SECTION_ORDER.includes(section.name)) pushSection(out, section.name, section.body.join('\n').trim())
   }
   return { ok: true, text: out.join('\n') + '\n' }
 }

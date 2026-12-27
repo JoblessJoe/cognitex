@@ -34,7 +34,15 @@
  * and agent/pre-step (reset on a fresh user message).
  */
 
-/** Tools whose success means the world changed: they clear the loop state. */
+/**
+ * Tools whose success means the world changed: they clear the loop state.
+ * `bash` is deliberately NOT here even though it can mutate: it is also the
+ * most-used read/poll tool, and listing it would disable loop detection for
+ * the class where small models actually loop. A repeated identical bash call
+ * IS a loop (the deny reason tells the model how to change it materially);
+ * a successful bash that changes the world clears the dead-end flags via
+ * reportResult()'s soft clear (W11).
+ */
 const MUTATING = /^(write|edit|multi_edit|apply_patch|notebook_edit)$/
 
 const DEFAULTS = {

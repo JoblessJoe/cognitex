@@ -26,8 +26,9 @@
 
 /** Source kinds whose text is genuinely the user's own. */
 const USER_AUTHORED_SOURCES = new Set([
-  'user',                // direct user message
-  'user-rpc',            // user message arriving over RPC (web/mobile)
+  'user',                // direct user message; also the source kind of web/RPC
+                         // turns (the 'user-rpc' event key carries kind 'user')
+  'user-rpc',            // defensive: some producers may emit this kind directly
   'user-approval',       // the user's answer to an approval prompt
   'user-question-reply', // the user's answer to ask_user_question
   'schedule',            // a prompt the user authored, delivered by the scheduler
@@ -36,13 +37,21 @@ const USER_AUTHORED_SOURCES = new Set([
 /** Marker shared with cognitex's task-anchor framing — prevents double-framing. */
 export const NOT_FROM_USER_MARKER = 'NOT sent by the user'
 
-/** @param {unknown} content - a dsh message content block array */
+/** @param {unknown} content - a dsh message content block array (bare strings tolerated) */
 function textOf(content) {
+  if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
   return content
     .filter(b => b && b.type === 'text' && typeof b.text === 'string')
     .map(b => b.text)
     .join('')
+}
+
+/** Content blocks of a message; a bare string is wrapped (2026-12-27 review). */
+function blocksOf(content) {
+  if (Array.isArray(content)) return content
+  if (typeof content === 'string') return [{ type: 'text', text: content }]
+  return []
 }
 
 /**
@@ -86,7 +95,7 @@ export function noticePrefix(kind) {
 export function labelMessage(message, makeUserMessage) {
   if (!needsNoticeLabel(message)) return message
   return makeUserMessage({
-    content: [{ type: 'text', text: noticePrefix(message.source?.kind) }, ...message.content],
+    content: [{ type: 'text', text: noticePrefix(message.source?.kind) }, ...blocksOf(message.content)],
     source: message.source,
   })
 }

@@ -147,7 +147,7 @@ window.__ModuleLoader__.load({
         if (!sessionId) return undefined;
         let alive = true;
         let timer = null;
-        const poll = () => fetch('/cognitex/window?session=' + encodeURIComponent(sessionId))
+        const poll = () => fetch('/cognitex/window?session=' + encodeURIComponent(sessionId), { signal: AbortSignal.timeout(5000) })
           .then(r => r.json()).then(d => { if (alive) setShare(d && d.pool ? d : null); })
           .catch(() => {});
         // W12: no polling at all while the tab is hidden; 3 s with the panel
@@ -229,13 +229,13 @@ window.__ModuleLoader__.load({
     // Fallback defaults, used only until the host tells us the effective ones
     // (F4: /cognitex/window now serves `config`, so these can never drift from
     // the host for long — and they match it today: REVIEW-2026-12-16 B6).
-    const D = { safe: 0.65, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
+    const D = { safe: 0.65, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 8000, reply: 16384 };
     // Effective defaults served by the host route (F4). null = not loaded yet
     // (or the route is unavailable) -> fall back to D. Retried twice with a
     // delay: a failed first fetch (server not ready at bundle load) would
     // otherwise pin the card to the fallbacks for the whole page lifetime.
     let effective = null;
-    const loadEffective = attempt => fetch('/cognitex/window')
+    const loadEffective = attempt => fetch('/cognitex/window', { signal: AbortSignal.timeout(5000) })
       .then(r => r.json())
       .then(d => { if (d && d.config) effective = d.config; })
       .catch(() => {})
@@ -342,7 +342,7 @@ window.__ModuleLoader__.load({
           h(Row, { label: 'Cut long bash output', hint: 'Full text saved to a file' },
             h(Toggle, { on: val('bashOn'), set: set('bashOn'), label: 'Cut long bash output' })),
           h(Row, { label: 'Bash limit (characters)', hint: '' },
-            h(Num, { value: val('bash'), min: 500, step: 500, unit: ' chars', set: set('bash'), disabled: !val('bashOn') }))),
+            h(Num, { value: val('bash'), min: 1000, step: 500, unit: ' chars', set: set('bash'), disabled: !val('bashOn') }))),
         h('section', { className: 'scs-card' },
           h('h3', { className: 'scs-h' }, 'Summaries'),
           h(Row, { label: 'Guide the summary', hint: '' },
