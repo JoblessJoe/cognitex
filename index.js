@@ -80,7 +80,7 @@ export const Config = z.object({
     readTools: z.array(z.string()).default([...DEFAULT_READ_TOOLS]),
     writeTools: z.array(z.string()).default([...DEFAULT_WRITE_TOOLS]),
   })).volatile().description('Hide old, big tool output (recallable). false = never.'),
-  bashMaxChars: off(z.natural().min(500)).volatile().description('Cut one bash result longer than this. Default 8000; false = no cap.'),
+  bashMaxChars: off(z.natural().min(1000)).volatile().description('Cut one bash result longer than this. Default 8000; false = no cap.'),
   bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
   bashCapPatterns: z.string().volatile().description('Regex for error lines when bashCap is "errors".'),
   maxOutputTokens: off(z.natural().min(1024)).volatile().description('Reply reserve per request. Default 16384; false = leave as is.'),

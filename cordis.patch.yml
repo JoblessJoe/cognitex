@@ -1,6 +1,8 @@
 # This bundle's own default layer: mounts the plugin under id
-# `tool-compact-now`. One module registers both the `compact_now` and
-# `context_status` tools — nothing to configure, the tool takes no config.
+# `tool-compact-now`. The module registers compact_now, context_status,
+# recall_output, curate, and anchor_update; every setting is optional and
+# lives under `config` in the profile's cordis.patch.yml (defaults in
+# DETAILS.md). Mounting with no config block enables the defaults.
 - insert:
     - id: tool-compact-now
       name: 'cognitex'

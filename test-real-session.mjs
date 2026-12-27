@@ -41,7 +41,12 @@ assert.equal(r.masked, 1, 'masked one result on a real session')
 
 // 2. attribution must leave the compact-checkpoint node alone.
 labelSurfaceInjections(session, llm.createUserMessage)
-const replacedCheckpoints = session.snapshotEvents().filter(e => e.type === 'user/message' && e.surfaceOp?.op === 'replace' && e.data.message?.source?.kind === 'compact-checkpoint' || (e.type === 'user/message' && e.surfaceOp?.op === 'replace' && e.data.source?.kind === 'compact-checkpoint'))
+// NOTE: parenthesized on purpose — `a && b || c && d` parses as `(a && b) || (c && d)`,
+// which reads as one accidental OR of two shapes; the checkpoint check is a single
+// shape (labelSurfaceInjections appends via `append('user/message', labeled, ...)`,
+// so the replacement's source lives at `e.data.source`).
+const replacedCheckpoints = session.snapshotEvents().filter(e =>
+  e.type === 'user/message' && e.surfaceOp?.op === 'replace' && e.data.source?.kind === 'compact-checkpoint')
 assert.equal(replacedCheckpoints.length, 0, 'compact-checkpoint never replaced')
 
 session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
