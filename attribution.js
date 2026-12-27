@@ -26,8 +26,9 @@
 
 /** Source kinds whose text is genuinely the user's own. */
 const USER_AUTHORED_SOURCES = new Set([
-  'user',                // direct user message
-  'user-rpc',            // user message arriving over RPC (web/mobile)
+  'user',                // direct user message; also the source kind of web/RPC
+                         // turns (the 'user-rpc' event key carries kind 'user')
+  'user-rpc',            // defensive: some producers may emit this kind directly
   'user-approval',       // the user's answer to an approval prompt
   'user-question-reply', // the user's answer to ask_user_question
   'schedule',            // a prompt the user authored, delivered by the scheduler

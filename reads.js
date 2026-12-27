@@ -82,20 +82,11 @@ function callIdOf(message) {
 }
 
 /**
- * The tool name a tool-result message belongs to, resolved through its tool
- * call (a result message does not carry the name reliably; its `toolCallId`
- * does). `undefined` when the call is not on the surface.
- * @param {any} session - `{ surface: { nodes }, eventAt, deriveEventMessage }`.
- * @param {any} message - the tool-result message.
- */
-export function toolNameFor(session, message) {
-  const id = callIdOf(message)
-  return id === undefined ? undefined : toolCallsById(session).get(id)?.name
-}
-
-/**
- * Same lookup as `toolNameFor`, but against a `toolCallsById` map you already
- * built — call this inside a loop so the surface is not re-scanned per result.
+ * The tool name a tool-result message belongs to, resolved through a
+ * `toolCallsById` map built once per scan (a result message does not carry
+ * the name reliably; its `toolCallId` does). `undefined` when the call is not
+ * in the map — call this inside a loop so the surface is not re-scanned per
+ * result.
  * @param {Map<string, { name?: string }>} calls - result of `toolCallsById`.
  * @param {any} message - the tool-result message.
  */
@@ -114,7 +105,11 @@ function textOf(message) {
  * `readTools`/`writeTools` so the cap never silently stops matching.
  */
 export const DEFAULT_READ_TOOLS = ['read']
-export const DEFAULT_WRITE_TOOLS = ['write']
+// dsh's fs mutators: `write` and `edit` both take `file_path`, so a read made
+// stale by either is detected by supersededReads. `apply_patch` cannot be
+// tracked (its args are a single `input` patch text, no file_path) — profiles
+// that use it should add their own writeTools entry if they care.
+export const DEFAULT_WRITE_TOOLS = ['write', 'edit']
 
 /** Whether a call name is one of the file-read tools (case-insensitive). */
 export function isReadToolName(name, readTools = DEFAULT_READ_TOOLS) {

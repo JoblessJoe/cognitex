@@ -118,7 +118,10 @@ export function loadRecallLogSnapshot(path = recallLogStorePath()) {
     if (!e || typeof e.seq !== 'number' || !Number.isSafeInteger(e.seq)) continue
     if (typeof e.name !== 'string' || e.name === '') continue
     const count = Number.isFinite(e.count) ? Math.max(0, Math.floor(e.count)) : 0
-    out.push({ seq: e.seq, name: e.name, count, masked: e.masked !== false })
+    // Carry the masking-session binding through (2026-12-27 review) so the
+    // cross-session recall guard survives a restart. Absent on pre-fix files.
+    const session = typeof e.session === 'string' && e.session !== '' ? e.session : undefined
+    out.push({ seq: e.seq, name: e.name, count, masked: e.masked !== false, ...(session ? { session } : {}) })
     if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
   }
   return out
@@ -138,7 +141,9 @@ export function saveRecallLogSnapshot(entries, path = recallLogStorePath()) {
   const out = []
   for (const e of entries ?? []) {
     if (!e || typeof e.seq !== 'number' || e.name === undefined) continue
-    out.push({ seq: e.seq, name: e.name, count: e.count ?? 0, masked: e.masked !== false })
+    // Persist the masking-session binding (2026-12-27 review); absent = legacy.
+    const session = typeof e.session === 'string' && e.session !== '' ? e.session : undefined
+    out.push({ seq: e.seq, name: e.name, count: e.count ?? 0, masked: e.masked !== false, ...(session ? { session } : {}) })
     if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
   }
   const tmp = `${path}.tmp-${process.pid}`

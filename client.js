@@ -342,7 +342,7 @@ window.__ModuleLoader__.load({
           h(Row, { label: 'Cut long bash output', hint: 'Full text saved to a file' },
             h(Toggle, { on: val('bashOn'), set: set('bashOn'), label: 'Cut long bash output' })),
           h(Row, { label: 'Bash limit (characters)', hint: '' },
-            h(Num, { value: val('bash'), min: 500, step: 500, unit: ' chars', set: set('bash'), disabled: !val('bashOn') }))),
+            h(Num, { value: val('bash'), min: 1000, step: 500, unit: ' chars', set: set('bash'), disabled: !val('bashOn') }))),
         h('section', { className: 'scs-card' },
           h('h3', { className: 'scs-h' }, 'Summaries'),
           h(Row, { label: 'Guide the summary', hint: '' },

@@ -13,7 +13,8 @@
  * them to `agent/pre-step`.
  */
 
-/** compaction-basic's own defaults (see its config.ts). */
+/** compaction-basic's own defaults (see its config.ts); documentation anchor only —
+ * the service's own defaults are what corePolicy reads from its config. */
 export const CORE_DEFAULT_HEADROOM = 65_536
 export const CORE_DEFAULT_THRESHOLD_RATIO = 0.8
 

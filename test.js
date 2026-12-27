@@ -842,6 +842,15 @@ async function main() {
     assert.ok(isMasked([{ type: 'text', text: hidden }]))
     assert.deepEqual(supersededReads(session, { minChars: 100, isMasked }), [], 'not hidden twice')
     assert.equal(recallToolOutput(session, session.surface.nodes[2]).text, lines(1, 50))
+
+    // 2026-12-27 review: `edit` counts as a write tool (DEFAULT_WRITE_TOOLS
+    // includes it), so a read superseded by an edit of the same file is found.
+    const edited = makeLiveSession([
+      assistant(call('e1', 'read', { file_path: 'a.js' })), result('e1', lines(1, 50)),
+      assistant(call('e2', 'edit', { file_path: 'a.js', old_string: 'a', new_string: 'b' })), result('e2', 'edited'),
+    ])
+    const foundEdit = supersededReads(edited, { minChars: 100, isMasked })
+    assert.deepEqual(foundEdit.map(f => [f.seq, f.reason]), [[1, 'rewritten']], 'edit of the same file supersedes its read')
   }
 
   console.log('prompt-trim: drop, replace, cut with a visible note...')
@@ -1622,6 +1631,12 @@ console.log('anchor research-gap tests ok')
   const log = new Map()
   logCuratedMasks(log, session, [{ seq: 1, message: session.deriveEventMessage(session.eventAt(1)) }])
   assert.deepEqual(log.get(1), { name: 'bash', count: 0, masked: true }, 'curated drop logged like a masked one')
+  // 2026-12-27 review: a session with an id binds its rows to that id, so a
+  // recall from another session of the same bare seq cannot bump the count.
+  const idSession = { ...session, id: 'sess-A' }
+  const boundLog = new Map()
+  logCuratedMasks(boundLog, idSession, [{ seq: 1, message: session.deriveEventMessage(session.eventAt(1)) }])
+  assert.equal(boundLog.get(1).session, 'sess-A', 'row bound to the masking session')
   console.log('B4 logCuratedMasks ok')
 }
 
@@ -1877,10 +1892,14 @@ console.log('anchor research-gap tests ok')
   const path = join(dir, 'recall-log.json')
   const entries = [
     { seq: 5, name: 'bash', count: 2, masked: true },
-    { seq: 7, name: 'read', count: 0, masked: true },
+    { seq: 7, name: 'read', count: 0, masked: true, session: 'sess-A' },
   ]
   assert.equal(saveRecallLogSnapshot(entries, path), true, 'save ok')
   assert.deepEqual(loadRecallLogSnapshot(path), entries, 'round-trip')
+  // 2026-12-27 review: the session binding survives the round-trip; a binding
+  // of the wrong type is dropped (legacy rows stay unbound and keep counting).
+  assert.equal(saveRecallLogSnapshot([{ seq: 8, name: 'read', count: 0, masked: true, session: 42 }], path), true)
+  assert.deepEqual(loadRecallLogSnapshot(path)[0].session, undefined, 'non-string session binding dropped')
   assert.deepEqual(readdirSync(dir).filter(f => f.includes('.tmp-')), [], 'no tmp left behind')
   // Entries without a name are skipped on save (policy needs the class).
   assert.equal(saveRecallLogSnapshot([{ seq: 1, count: 0 }], path), true)
