@@ -1791,6 +1791,85 @@ console.log('anchor research-gap tests ok')
   console.log('W11 soft dead-clear ok')
 }
 
+// loop-guard apply() wiring (2026-12-27 review): the pure-core tests above
+// never exercise the hook layer — warn-append on post-execute, the failure
+// tally driven by result.isError, containment of a throwing listener, and
+// the pre-step reset on a fresh user message.
+{
+  const { createGuardRegistry, apply } = await import('./loop-guard.js')
+  const fakeCtx = () => {
+    const handlers = {}
+    // Mirrors cordis's waterfall. Listener arity is per event: pre-execute /
+    // pre-step listeners are (payload, next); post-execute is (exec, result,
+    // next). `next` must ALWAYS be a function or the guard's `await next()`
+    // throws into its own catch. A throwing listener is contained and skipped.
+    const run = async (list, args, fallback) => {
+      let decision
+      for (const h of list ?? []) {
+        try {
+          decision = await h(...args, async () => fallback)
+        } catch { /* dispatcher containment */ }
+      }
+      return decision ?? fallback
+    }
+    return {
+      on(event, fn) { (handlers[event] ??= []).push(fn) },
+      pre: exec => run(handlers['tools/pre-execute'], [exec], { kind: 'accept' }),
+      post: (exec, result) => run(handlers['tools/post-execute'], [exec, result], { kind: 'accept', content: result?.content }),
+      step: payload => run(handlers['agent/pre-step'], [payload], { kind: 'enter', messages: payload.messages }),
+    }
+  }
+  const registry = createGuardRegistry()
+  const agent = {}
+  const opts = { warnOn: 2, denyOn: 3, errorRepeats: 2, window: 15, alternationMin: 4 }
+  const ctx = fakeCtx()
+  apply(ctx, opts, registry)
+  const call = (name, args) => ({ agent, name, arguments: args })
+
+  // Warn rung: the 2nd identical call is allowed but carries the steer note.
+  const first = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(first.kind, 'accept', '1st call allowed')
+  const second = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(second.kind, 'accept', '2nd call allowed (warn rung)')
+  const post = await ctx.post(call('grep', { pattern: 'x' }), { content: [{ type: 'text', text: 'out' }], isError: false })
+  assert.ok(post.content.at(-1).text.startsWith('cognitex loop-guard note:'), 'warn note appended to the result')
+  // Third call denies through pre-execute.
+  const third = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(third.kind, 'deny', '3rd identical call denied')
+  assert.ok(third.reason.startsWith('cognitex loop-guard:'), 'deny reason labeled')
+
+  // Failure tally: a call failing errorRepeats× becomes dead (denied even
+  // though it is not a repeat of a successful call in the window).
+  const flaky = call('bash', { command: 'cat missing.txt' })
+  await ctx.pre(flaky)
+  await ctx.post(flaky, { content: [], isError: true })
+  await ctx.pre(flaky)
+  await ctx.post(flaky, { content: [], isError: true })
+  const deadCall = await ctx.pre(flaky)
+  assert.equal(deadCall.kind, 'deny', 'error-blind deny after repeated failures')
+  assert.ok(deadCall.reason.includes('failed 2 times'), 'deny reason names the failure count')
+
+  // Containment: a throwing pre-execute listener must not break the turn.
+  const badCtx = fakeCtx()
+  badCtx.on('tools/pre-execute', async () => { throw new Error('boom') })
+  apply(badCtx, opts, createGuardRegistry())
+  const through = await badCtx.pre(call('grep', { pattern: 'y' }))
+  assert.equal(through.kind, 'accept', 'throwing listener does not break the call')
+
+  // Pre-step reset: a fresh user message clears strikes.
+  const userStep = await ctx.step({ agent, messages: [{ source: { kind: 'user' } }] })
+  assert.equal(userStep.kind, 'enter', 'pre-step passes through')
+  const afterReset = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(afterReset.kind, 'accept', 'user message resets the strikes')
+  // A checkpoint message does NOT reset (it is not new user intent).
+  await ctx.pre(call('grep', { pattern: 'x' }))
+  await ctx.pre(call('grep', { pattern: 'x' }))
+  await ctx.step({ agent, messages: [{ source: { kind: 'compact-checkpoint' } }] })
+  const stillHot = await ctx.pre(call('grep', { pattern: 'x' }))
+  assert.equal(stillHot.kind, 'deny', 'checkpoint message does not reset strikes')
+  console.log('loop-guard apply() wiring ok')
+}
+
 // F2: recall-log snapshot round-trips; corrupt/wrong-shape files start fresh.
 {
   const { loadRecallLogSnapshot, saveRecallLogSnapshot } = await import('./adaptive.js')
