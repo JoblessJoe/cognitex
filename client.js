@@ -140,6 +140,10 @@ window.__ModuleLoader__.load({
       const pressure = props.useProjection ? props.useProjection('contextPressure') : undefined;
       const breakdown = props.useProjection ? props.useProjection('contextBreakdown') : undefined;
       const [share, setShare] = React.useState(null);
+      // Compaction count is served on every session poll (pool or not), so
+      // it gets its own state — `share` stays null off a shared-KV profile
+      // and must not gate this row.
+      const [compactionCount, setCompactionCount] = React.useState(undefined);
       const [open, setOpen] = React.useState(false);
       const rootRef = React.useRef(null);
       const panelRef = React.useRef(null);
@@ -148,7 +152,11 @@ window.__ModuleLoader__.load({
         let alive = true;
         let timer = null;
         const poll = () => fetch('/cognitex/window?session=' + encodeURIComponent(sessionId), { signal: AbortSignal.timeout(5000) })
-          .then(r => r.json()).then(d => { if (alive) setShare(d && d.pool ? d : null); })
+          .then(r => r.json()).then(d => {
+            if (!alive) return;
+            setShare(d && d.pool ? d : null);
+            setCompactionCount(typeof d?.compactions === 'number' ? d.compactions : undefined);
+          })
           .catch(() => {});
         // W12: no polling at all while the tab is hidden; 3 s with the panel
         // open, 15 s with it closed.
@@ -201,8 +209,8 @@ window.__ModuleLoader__.load({
         }))),
         h('dl', { className: 'sc-rows' },
           breakdown ? ROWS.map(r => row(r.key, r.label, '~' + exact(breakdown[r.key]), r.color)) : null,
-          share && typeof share.compactions === 'number'
-            ? row('compactions', 'Compactions', exact(share.compactions))
+          typeof compactionCount === 'number'
+            ? row('compactions', 'Compactions', exact(compactionCount))
             : null,
           share ? null : h('div', { key: 'rule1', className: 'sc-rule' }),
           share ? null : row('used', 'Used', '~' + exact(used)),

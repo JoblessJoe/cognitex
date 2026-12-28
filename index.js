@@ -253,6 +253,7 @@ export function loadCompactionCounts(path = COMPACTION_COUNTS_FILE) {
   if (!data || data.version !== 1 || !data.counts || typeof data.counts !== 'object') return out
   for (const [id, count] of Object.entries(data.counts)) {
     if (typeof id === 'string' && id !== '' && Number.isSafeInteger(count) && count > 0) out.set(id, count)
+    if (out.size >= COMPACTION_COUNT_MAX_SESSIONS) break
   }
   return out
 }

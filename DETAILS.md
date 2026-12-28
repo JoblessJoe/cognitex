@@ -84,6 +84,11 @@ Four tools: `compact_now` and `context_status` are no-argument, `curate` takes i
   step (there is room). So the number comes with what to do about it. It also lists the biggest
   visible outputs with their ids (`Biggest visible outputs (curate ids): …`), since the model
   cannot otherwise see an id until a result is masked.
+- Reports how many compactions this session has gone through (`N compactions so far this
+  session.`), counted from every successful `compaction/end` — safe-point, `compact_now`, and
+  core's emergency trigger alike. The counter is persisted to `~/.dsh/cognitex/compactions.json`
+  (atomic write, same pattern as the recall-log snapshot), so it survives dsh restarts and
+  session resumes; a corrupt or missing file simply starts the count fresh.
 - Exists because, without it, the model has zero visibility into its own context usage — the
   only prior signal was a vague "if the conversation feels long" in `compact_now`'s own
   description.
@@ -213,11 +218,12 @@ chats running at the same time fill it together, and when it overflows every run
 
 - A ring below the composer, styled like dsh's own, which it hides. Same numbers as dsh's meter,
   except on a shared pool, where the window is this chat's share.
-- Click it for the breakdown (system prompt, tools, messages) and, on a shared pool, one bar and one
-  row per running chat and subagent: used tokens against its own window.
+- Click it for the breakdown (system prompt, tools, messages), the compaction count for this
+  session, and, on a shared pool, one bar and one row per running chat and subagent: used tokens
+  against its own window.
 - Turns amber when the pool has no room left for every running chat's next reply. A subagent
   dispatched into such a pool also logs a warning.
-- Reads the read-only route `/smart-compaction/window?session=<id>`, behind dsh's own login check.
+- Reads the read-only route `/cognitex/window?session=<id>`, behind dsh's own login check.
 
 ## How it works
 

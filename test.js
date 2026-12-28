@@ -233,6 +233,10 @@ async function main() {
       assert.equal(loadCompactionCounts(path).size, 0)
       writeFileSync(path, JSON.stringify({ version: 2, counts: { a: 1 } }), 'utf8')
       assert.equal(loadCompactionCounts(path).size, 0, 'wrong version -> fresh')
+      // Oversized snapshots are capped at load, same as the live registry.
+      const huge = Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`s${i}`, 1]))
+      writeFileSync(path, JSON.stringify({ version: 1, counts: huge }), 'utf8')
+      assert.equal(loadCompactionCounts(path).size, 512, 'load enforces the session cap')
       const base = { available: true, contextWindow: 10_000, usedTokens: 5_000, percentUsed: 50 }
       assert.match(renderContextStatus({ ...base, compactions: 0 }), /^(?!.*compaction)/, 'zero -> no mention')
       assert.match(renderContextStatus({ ...base, compactions: 1 }), /1 compaction so far this session/, 'singular')

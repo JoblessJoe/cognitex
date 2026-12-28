@@ -42,3 +42,4 @@ session-log.jsonl
 Notes/
 forge/*.md
 .worktrees/
+.npm-cache-tmp/
