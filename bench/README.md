@@ -6,7 +6,7 @@ twice — a fair baseline (`baseline`) and with cognitex (`on`) — and reports 
 
 ```sh
 node bench/bench.mjs run --smoke --dsh-dir $DSH_SRC     # 1 minute: is my setup OK?
-node bench/bench.mjs run --target http://127.0.0.1:8086 --server-model qwen4-35b-a3b \
+node bench/bench.mjs run --target http://127.0.0.1:8080 --server-model my-model \
      --windows 65536,131072,262144 --seeds 5 --dsh-dir $DSH_SRC
 node bench/bench.mjs report bench/results/<dir>                          # rebuild report.md
 node bench/selftest.mjs                                                  # check the benchmark itself

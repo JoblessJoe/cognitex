@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // cognitex benchmark runner. Stdlib only.
-//   node bench/bench.mjs run --target http://127.0.0.1:8086 --server-model qwen4-35b-a3b \
+//   node bench/bench.mjs run --target http://127.0.0.1:8080 --server-model my-model \
 //        --windows 65536,131072,262144 --seeds 5 --tasks haul,trap,repeat --arms baseline,on
 //   node bench/bench.mjs report bench/results/<run-dir>
 //   node bench/bench.mjs run --smoke      # 1 tiny run per arm to check your setup
@@ -95,7 +95,7 @@ async function run(o) {
   }
   const dshHome = o['dsh-home'] ?? join(homedir(), '.dsh')
   const smoke = !!o.smoke
-  const target = o.target ?? 'http://127.0.0.1:8086'
+  const target = o.target ?? 'http://127.0.0.1:8080'
   const windows = String(o.windows ?? (smoke ? '65536' : '65536,131072,262144')).split(',').map(Number)
   const seeds = Array.from({ length: Number(o.seeds ?? (smoke ? 1 : 5)) }, (_, i) => i + 1)
   const tasks = String(o.tasks ?? (smoke ? 'repeat' : 'haul,trap,repeat')).split(',')
@@ -120,7 +120,7 @@ async function run(o) {
     for (const arm of order) list.push({ task: t, window: w, arm, seed })
   }
   console.log(`${list.length} runs -> ${outDir}`)
-  writeFileSync(join(outDir, 'config.json'), JSON.stringify({ target, windows, seeds, tasks, arms, timeoutS, serverModel: o['server-model'] ?? 'qwen4-35b-a3b', effort: o.effort ?? 'low', when: new Date().toISOString(), smoke }, null, 2))
+  writeFileSync(join(outDir, 'config.json'), JSON.stringify({ target, windows, seeds, tasks, arms, timeoutS, serverModel: o['server-model'] ?? 'my-model', effort: o.effort ?? 'low', when: new Date().toISOString(), smoke }, null, 2))
 
   const sh = (c, a, opt = {}) => { try { return execFileSync(c, a, { encoding: 'utf8', ...opt }).trim() } catch { return null } }
   const modelsInfo = await fetch(`${target}/v1/models`).then(r => r.json()).catch(() => null)
@@ -146,7 +146,7 @@ async function run(o) {
     execFileSync('git', ['-c', 'user.name=bench', '-c', 'user.email=b@b', 'add', '-A'], { cwd: workdir })
     execFileSync('git', ['-c', 'user.name=bench', '-c', 'user.email=b@b', 'commit', '-q', '--allow-empty', '-m', 'fixture'], { cwd: workdir })
     const patch = join(workdir, '..', `${id}.patch.yml`)
-    writeFileSync(patch, patchFor(template, { BASE_URL: proxy.url, SERVER_MODEL: o['server-model'] ?? 'qwen4-35b-a3b', WINDOW: job.window, EFFORT: o.effort ?? 'low' }, arm.cognitex, (arm.extraYaml ?? '')))
+    writeFileSync(patch, patchFor(template, { BASE_URL: proxy.url, SERVER_MODEL: o['server-model'] ?? 'my-model', WINDOW: job.window, EFFORT: o.effort ?? 'low' }, arm.cognitex, (arm.extraYaml ?? '')))
     process.stdout.write(`[${i + 1}/${list.length}] ${key} ... `)
     proxy.takeLog()   // drop anything from a previous run
     const mon = startSysmon({ port: new URL(target).port })

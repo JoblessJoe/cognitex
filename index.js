@@ -460,7 +460,7 @@ const recallLog = new Map() // seq -> { name, count, masked } — the adaptive p
 const guardRegistry = createGuardRegistry() // loop-guard state, recreated on config change
 
 // Operator notices (2026-12-26 scan, INVISIBLE-OUTPUTS): things the plugin
-// wants the OPERATOR (Jo) to see — a safety feature died, a write failed,
+// wants the OPERATOR to see — a safety feature died, a write failed,
 // compaction got more aggressive than configured. Log-only `warn()` never
 // reaches chat, so these are also queued and appended to the next tool result
 // of the owning session as one labeled `[cognitex notice …]` block: the same

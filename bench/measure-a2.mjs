@@ -1,6 +1,6 @@
 // Targeted A2 measurement: how much prefix-cache does keeping tools on a
 // compaction request save? No bench harness, no GPU juggling — direct calls
-// against the live Strata server with a synthetic compaction-shaped request.
+// against a live OpenAI-compatible server with a synthetic compaction-shaped request.
 //
 // Method:
 //   1. Warm the cache with a ~40k-token prompt carrying a realistic tool block.
@@ -10,14 +10,14 @@
 //      -> tools render at prompt START on Qwen, so the whole prefix misses.
 //   4. Read prompt_tokens_details.cached_tokens from the usage of each call.
 //
-//   node measure-a2.mjs [--url http://127.0.0.1:8086] [--model qwen4-35b-a3b]
+//   node measure-a2.mjs [--url http://127.0.0.1:8080] [--model my-model]
 //                        [--repeat N] [--tokens 40000]
 import { readFileSync } from 'node:fs'
 
 const args = process.argv.slice(2)
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt }
-const URL_BASE = opt('url', 'http://127.0.0.1:8086')
-const MODEL = opt('model', 'qwen4-35b-a3b')
+const URL_BASE = opt('url', 'http://127.0.0.1:8080')
+const MODEL = opt('model', 'my-model')
 const REPEAT = Number(opt('repeat', 3))
 const TARGET_TOKENS = Number(opt('tokens', 40_000))
 
