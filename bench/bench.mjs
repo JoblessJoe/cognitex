@@ -50,7 +50,7 @@ function ensureProfile(dshHome, name, cognitexSpec) {
   if (existsSync(join(dir, 'node_modules'))) return
   mkdirSync(dir, { recursive: true })
   const withCx = name === 'cxb-on'
-  const deps = { 'dsh-llm-openai-compat': process.env.DSH_LLAMACPP ?? `link:${homedir()}/infra/dsh-llm-openai-compat`, ...(withCx ? { cognitex: cognitexSpec } : {}) }
+  const deps = { 'dsh-llm-openai-compat': process.env.DSH_LLAMACPP ?? `link:${process.env.DSH_LLM_PLUGIN ?? ""}`, ...(withCx ? { cognitex: cognitexSpec } : {}) }
   const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', 'dsh-llm-openai-compat', ...(withCx ? ['cognitex'] : [])]
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: name, private: true, dependencies: deps, dsh: { profile: { bundles } } }, null, 2))
   writeFileSync(join(dir, 'cordis.yml'), '[]\n'); writeFileSync(join(dir, 'cordis.patch.yml'), '[]\n')

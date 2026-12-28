@@ -1154,12 +1154,12 @@ main().catch((error) => {
 
   // renderAnchorInjection: three modes, all short, all carry the goal.
   {
-    const file = renderAnchorFile({ existing: null, goalText: 'fix the login bug in findig', todos: [{ content: 'fix login', status: 'in_progress' }], step: 5, now: 0 })
+    const file = renderAnchorFile({ existing: null, goalText: 'fix the login bug in myapp', todos: [{ content: 'fix login', status: 'in_progress' }], step: 5, now: 0 })
     const comp = renderAnchorInjection(file, { mode: 'compaction' })
-    assert.ok(comp.includes('fix the login bug in findig'), 'compaction injection carries goal')
+    assert.ok(comp.includes('fix the login bug in myapp'), 'compaction injection carries goal')
     assert.ok(comp.includes('compacted'), 'compaction mode labeled')
     const per = renderAnchorInjection(file, { mode: 'periodic' })
-    assert.ok(per.includes('fix the login bug in findig'), 'periodic injection carries goal')
+    assert.ok(per.includes('fix the login bug in myapp'), 'periodic injection carries goal')
     const stall = renderAnchorInjection(file, { mode: 'stall', stalledSteps: 9, completed: 2 })
     assert.ok(stall.includes('No plan progress for 9 steps'), 'stall injection says why')
     assert.ok(stall.includes('Do not repeat failed actions'), 'stall injection warns')

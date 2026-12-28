@@ -1,6 +1,6 @@
 {
   "name": "cognitex",
-  "version": "0.6.64",
+  "version": "0.6.65",
   "description": "Context engineering for local LLMs: a durable goal anchor, loop guard, safe-point compaction, and output masking so small models stay on track over long agentic tasks.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/cognitex",
@@ -96,7 +96,7 @@
   ],
   "scripts": {
     "test": "node test.js",
-    "test:real": "cd ${DSH_SRC:-$HOME/infra/deepseek-harness} && node --import tsx/esm $OLDPWD/test-real-session.mjs"
+    "test:real": "cd ${DSH_SRC:-$HOME/deepseek-harness} && node --import tsx/esm $OLDPWD/test-real-session.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.0",

@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
 const repo = dirname(dirname(fileURLToPath(import.meta.url)))
-const DSH_TOOLS_LIB = '$DSH_SRC/packages/core/tools/lib/index.js'
+const DSH_TOOLS_LIB = (process.env.DSH_SRC ?? '') + '/packages/core/tools/lib/index.js'
 const PEERS = ['cordis', 'dsh-compaction', 'dsh-llm', 'dsh-tools', 'schemastery']
 const EXPECTED_TOOLS = ['compact_now', 'context_status', 'recall_output', 'curate', 'anchor_update']
 

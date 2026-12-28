@@ -7,7 +7,7 @@
  * snapshots, skill-catalog updates, time context, subagent results
  * (`agent-message` / `subagent-settled`), compaction checkpoints, restart
  * wakes, schedule deliveries, ... The same block can appear many times in a
- * long conversation (measured: up to 10 copies in one findig session). A
+ * long conversation (measured: up to 10 copies in one long session). A
  * model without a strong attribution prior reads the repetition literally —
  * "The user has sent the same message for the 5th time" — and derails; the
  * count even self-amplifies as the model re-reads its own earlier reasoning

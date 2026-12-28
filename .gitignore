@@ -43,3 +43,7 @@ Notes/
 forge/*.md
 .worktrees/
 .npm-cache-tmp/
+
+# personal run scripts (absolute paths)
+bench/cron-full-run.sh
+bench/run-*.sh

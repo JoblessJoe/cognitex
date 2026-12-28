@@ -1,13 +1,13 @@
 // Regression test against dsh's REAL Session + format validator (test.js uses a fake session,
 // which hid two bugs: 2026-12-22 mask source + compact-checkpoint replace).
-// Run: node --import $DSH_SRC/node_modules/tsx/esm test-real-session.mjs   (DSH_SRC default ~/infra/deepseek-harness)
+// Run: node --import $DSH_SRC/node_modules/tsx/esm test-real-session.mjs   (DSH_SRC default $DSH_SRC)
 import assert from 'node:assert/strict'
 import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { maskResults } from './mask.js'
 import { labelSurfaceInjections } from './attribution.js'
 
-const SRC = process.env.DSH_SRC ?? `${homedir()}/infra/deepseek-harness`
+const SRC = process.env.DSH_SRC ?? process.env.DSH_SRC
 const imp = p => import(pathToFileURL(`${SRC}/packages/${p}/src/index.ts`).href)
 const { Context } = await import(pathToFileURL(`${SRC}/node_modules/@deepseek-ai/cordis/lib/index.js`).href).catch(() => import('@deepseek-ai/cordis'))
 const llm = await imp('llm/llm')
