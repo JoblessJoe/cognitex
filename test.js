@@ -21,7 +21,7 @@ import { compactRange } from './compact.js'
 import { snapshot } from './index.js'
 import { nextNudge } from './nudge.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { compactionAnchorText, bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
+import { compactionAnchorText, bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision, noteCompaction, compactionCountOf, renderContextStatus } from './index.js'
 import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCTION, CORE_INSTRUCTION_MARKER } from './terse-summary.js'
 
 /**
@@ -211,6 +211,21 @@ async function main() {
     assert.match(line, /curate ids\): 3 .*~2,250 tok; 5 /, 'largest first, with ids')
     assert.doesNotMatch(line, /7 /, 'tiny result left out')
     assert.equal(bigOutputsLine(session, false), undefined, 'mask off -> no line')
+  }
+
+  console.log('12c) compaction count: per-session counter + render...')
+  {
+    assert.equal(compactionCountOf('no-such-session'), 0, 'unknown session -> 0')
+    assert.equal(noteCompaction('count-test'), 1)
+    assert.equal(noteCompaction('count-test'), 2)
+    assert.equal(compactionCountOf('count-test'), 2)
+    assert.equal(noteCompaction('count-other'), 1, 'per session, no leakage')
+    const base = { available: true, contextWindow: 10_000, usedTokens: 5_000, percentUsed: 50 }
+    assert.match(renderContextStatus({ ...base, compactions: 0 }), /^(?!.*compaction)/, 'zero -> no mention')
+    assert.match(renderContextStatus({ ...base, compactions: 1 }), /1 compaction so far this session/, 'singular')
+    assert.match(renderContextStatus({ ...base, compactions: 3 }), /3 compactions so far this session/, 'plural')
+    assert.match(renderContextStatus({ ...base, compactions: 2, bigOutputs: 'curate ids): 9 ~1,000 tok' }),
+      /2 compactions so far this session\. curate ids\): 9/, 'combines with bigOutputs line')
   }
 
   console.log('safe-point: completed count, step detection, ratio gate...')

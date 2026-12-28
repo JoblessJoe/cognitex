@@ -201,6 +201,9 @@ window.__ModuleLoader__.load({
         }))),
         h('dl', { className: 'sc-rows' },
           breakdown ? ROWS.map(r => row(r.key, r.label, '~' + exact(breakdown[r.key]), r.color)) : null,
+          share && typeof share.compactions === 'number'
+            ? row('compactions', 'Compactions', exact(share.compactions))
+            : null,
           share ? null : h('div', { key: 'rule1', className: 'sc-rule' }),
           share ? null : row('used', 'Used', '~' + exact(used)),
           share ? null : row('window', 'Context window', exact(window))),

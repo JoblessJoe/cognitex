@@ -224,6 +224,32 @@ function usageOf(ctx, session) {
 }
 
 /**
+ * Per-session compaction counter (session.id -> count), maintained from the
+ * `compaction/end` events below. Kept INCREMENTAL on purpose: dsh prohibits
+ * new synchronous scans of the session event log (2026-09-09 agent note), so
+ * the count covers compactions observed since this process started — a
+ * resumed session starts from 0 again, which is honest about what we know.
+ * Bounded like the other registries: oldest entries evict past the cap.
+ */
+const compactionCounts = new Map()
+const COMPACTION_COUNT_MAX_SESSIONS = 256
+/** Record one successful compaction for `id`; returns the new count. */
+export function noteCompaction(id) {
+  const count = (compactionCounts.get(id) ?? 0) + 1
+  compactionCounts.set(id, count)
+  while (compactionCounts.size > COMPACTION_COUNT_MAX_SESSIONS) {
+    const oldest = compactionCounts.keys().next().value
+    if (oldest === undefined) break
+    compactionCounts.delete(oldest)
+  }
+  return count
+}
+/** Compactions counted so far for `id` (0 when never seen). */
+export function compactionCountOf(id) {
+  return compactionCounts.get(id) ?? 0
+}
+
+/**
  * Canary for the deprecated `agent/request` hook (BUGS.md 2026-12-10).
  *
  * The reply-reserve cap rides a hook dsh has deprecated with NO sanctioned
@@ -550,6 +576,7 @@ function body(ctx, config) {
           body = {
             ...body,
             ...withWindow(usageOf(ctx, agent.session), share?.contextWindow),
+            compactions: compactionCountOf(agent.session.id),
             ...(share && {
               pool: share.pool, others: share.others, othersTokens: share.othersTokens,
               fairShare: share.fairShare, chats: chatsView,
@@ -629,6 +656,7 @@ function body(ctx, config) {
           poolTight: { type: 'boolean' },
           poolOthers: { type: 'integer' },
           bigOutputs: { type: 'string' },
+          compactions: { type: 'integer' },
         },
       },
       render: (_args, value) => [{ type: 'text', text: renderContextStatus(value) }],
@@ -643,10 +671,11 @@ function body(ctx, config) {
       // Attach the plugin's own knobs so the rendered advice matches config.
       const safePointRatio = safeRatio === false ? undefined : safeRatio
       const bigOutputs = bigOutputsLine(session, mask)
-      if (share === undefined) return { ...usage, safePointRatio, bigOutputs }
+      const compactions = compactionCountOf(session.id)
+      if (share === undefined) return { ...usage, safePointRatio, bigOutputs, compactions }
       const running = busyOnModel(share.chats, share.target)
       const { tight } = poolPressure(share.pool, running, share.reserve)
-      return { ...usage, safePointRatio, poolTight: tight, poolOthers: running.length, bigOutputs }
+      return { ...usage, safePointRatio, poolTight: tight, poolOthers: running.length, bigOutputs, compactions }
     },
   }))
 
@@ -1218,6 +1247,18 @@ function body(ctx, config) {
     })
   }
 
+  // Per-session compaction counter: EVERY successful `compaction/end` bumps
+  // it (same event the anchor's compactedFlag rides — core appends it for
+  // safe-point, compact_now, and emergency compactions alike; failed ones
+  // carry `data.error` and rewrote nothing). Deliberately OUTSIDE the
+  // anchor block so the count survives `anchor.enabled: false`.
+  ctx.on('session/event', (session, event) => {
+    try {
+      if (event?.type !== 'compaction/end' || event.data?.error) return
+      noteCompaction(session.id)
+    } catch { /* never break the event loop */ }
+  }, { global: true })
+
   // --- 7b. task anchor: scaffold, refresh, stall watch (see anchor.js) -----
   if (anchorCfg.enabled) {
     /**
@@ -1659,7 +1700,7 @@ const CONTEXT_STATUS_DESCRIPTION =
   + 'point, or a reminder says so) — not at moderate usage; context is useful. Harmless to call anytime — read-only, never '
   + 'modifies the session.'
 
-function renderContextStatus(value) {
+export function renderContextStatus(value) {
   if (!value.available) {
     return 'Context usage isn\'t available on this profile (no token-meter service mounted).'
   }
@@ -1672,7 +1713,8 @@ function renderContextStatus(value) {
     + `used (${value.percentUsed}%)${note}.`
   const action = contextStatusAction(value)
   const out = action ? `${head} ${action}` : head
-  return value.bigOutputs ? `${out} ${value.bigOutputs}` : out
+  const compactions = value.compactions ? ` ${value.compactions} compaction${value.compactions === 1 ? '' : 's'} so far this session.` : ''
+  return value.bigOutputs ? `${out}${compactions} ${value.bigOutputs}` : out + compactions
 }
 
 /**
