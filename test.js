@@ -21,7 +21,7 @@ import { compactRange } from './compact.js'
 import { snapshot } from './index.js'
 import { nextNudge } from './nudge.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { compactionAnchorText, bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision, noteCompaction, compactionCountOf, renderContextStatus } from './index.js'
+import { compactionAnchorText, bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision, noteCompaction, compactionCountOf, loadCompactionCounts, renderContextStatus } from './index.js'
 import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCTION, CORE_INSTRUCTION_MARKER } from './terse-summary.js'
 
 /**
@@ -215,17 +215,33 @@ async function main() {
 
   console.log('12c) compaction count: per-session counter + render...')
   {
-    assert.equal(compactionCountOf('no-such-session'), 0, 'unknown session -> 0')
-    assert.equal(noteCompaction('count-test'), 1)
-    assert.equal(noteCompaction('count-test'), 2)
-    assert.equal(compactionCountOf('count-test'), 2)
-    assert.equal(noteCompaction('count-other'), 1, 'per session, no leakage')
-    const base = { available: true, contextWindow: 10_000, usedTokens: 5_000, percentUsed: 50 }
-    assert.match(renderContextStatus({ ...base, compactions: 0 }), /^(?!.*compaction)/, 'zero -> no mention')
-    assert.match(renderContextStatus({ ...base, compactions: 1 }), /1 compaction so far this session/, 'singular')
-    assert.match(renderContextStatus({ ...base, compactions: 3 }), /3 compactions so far this session/, 'plural')
-    assert.match(renderContextStatus({ ...base, compactions: 2, bigOutputs: 'curate ids): 9 ~1,000 tok' }),
-      /2 compactions so far this session\. curate ids\): 9/, 'combines with bigOutputs line')
+    const dir = mkdtempSync(join(tmpdir(), 'cognitex-counts-'))
+    const path = join(dir, 'compactions.json')
+    try {
+      assert.equal(compactionCountOf('no-such-session'), 0, 'unknown session -> 0')
+      assert.equal(noteCompaction('count-test', { path }), 1)
+      assert.equal(noteCompaction('count-test', { path }), 2)
+      assert.equal(compactionCountOf('count-test'), 2)
+      assert.equal(noteCompaction('count-other', { path }), 1, 'per session, no leakage')
+      // Durability: the snapshot round-trips through loadCompactionCounts,
+      // exactly like a dsh restart would.
+      const reloaded = loadCompactionCounts(path)
+      assert.equal(reloaded.get('count-test'), 2)
+      assert.equal(reloaded.get('count-other'), 1)
+      // Corrupt or wrong-shape files start fresh instead of throwing.
+      writeFileSync(path, 'not json', 'utf8')
+      assert.equal(loadCompactionCounts(path).size, 0)
+      writeFileSync(path, JSON.stringify({ version: 2, counts: { a: 1 } }), 'utf8')
+      assert.equal(loadCompactionCounts(path).size, 0, 'wrong version -> fresh')
+      const base = { available: true, contextWindow: 10_000, usedTokens: 5_000, percentUsed: 50 }
+      assert.match(renderContextStatus({ ...base, compactions: 0 }), /^(?!.*compaction)/, 'zero -> no mention')
+      assert.match(renderContextStatus({ ...base, compactions: 1 }), /1 compaction so far this session/, 'singular')
+      assert.match(renderContextStatus({ ...base, compactions: 3 }), /3 compactions so far this session/, 'plural')
+      assert.match(renderContextStatus({ ...base, compactions: 2, bigOutputs: 'curate ids): 9 ~1,000 tok' }),
+        /2 compactions so far this session\. curate ids\): 9/, 'combines with bigOutputs line')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
 
   console.log('safe-point: completed count, step detection, ratio gate...')

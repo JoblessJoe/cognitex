@@ -15,9 +15,9 @@
  * @module dsh-compact-now
  */
 
-import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync, unlinkSync } from 'node:fs'
+import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync, unlinkSync, readFileSync, renameSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
@@ -225,16 +225,67 @@ function usageOf(ctx, session) {
 
 /**
  * Per-session compaction counter (session.id -> count), maintained from the
- * `compaction/end` events below. Kept INCREMENTAL on purpose: dsh prohibits
- * new synchronous scans of the session event log (2026-09-09 agent note), so
- * the count covers compactions observed since this process started — a
- * resumed session starts from 0 again, which is honest about what we know.
- * Bounded like the other registries: oldest entries evict past the cap.
+ * `compaction/end` events below and PERSISTED to
+ * `~/.dsh/cognitex/compactions.json` so the count survives dsh restarts
+ * (same durability pattern as the recall-log snapshot, F2). The count is the
+ * number of successful compactions observed for that session id across all
+ * process lifetimes. Bounded: oldest entries evict past the cap (both in
+ * memory and on save).
  */
 const compactionCounts = new Map()
-const COMPACTION_COUNT_MAX_SESSIONS = 256
-/** Record one successful compaction for `id`; returns the new count. */
-export function noteCompaction(id) {
+const COMPACTION_COUNT_MAX_SESSIONS = 512
+export const COMPACTION_COUNTS_FILE = join(homedir(), '.dsh', 'cognitex', 'compactions.json')
+
+/**
+ * Read the persisted counter snapshot. Returns an empty Map on any problem
+ * (missing, corrupt, wrong shape) — the counter just starts fresh.
+ * @param {string} [path]
+ * @returns {Map<string, number>}
+ */
+export function loadCompactionCounts(path = COMPACTION_COUNTS_FILE) {
+  const out = new Map()
+  let data
+  try {
+    data = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return out
+  }
+  if (!data || data.version !== 1 || !data.counts || typeof data.counts !== 'object') return out
+  for (const [id, count] of Object.entries(data.counts)) {
+    if (typeof id === 'string' && id !== '' && Number.isSafeInteger(count) && count > 0) out.set(id, count)
+  }
+  return out
+}
+
+/**
+ * Write the counter snapshot atomically (tmp + rename). Never throws:
+ * persistence is best-effort, never worth breaking a turn over.
+ * @param {Map<string, number>} counts
+ * @param {string} [path]
+ * @returns {boolean} whether the write succeeded.
+ */
+export function saveCompactionCounts(counts, path = COMPACTION_COUNTS_FILE) {
+  const tmp = `${path}.tmp-${process.pid}`
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(tmp, JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }), 'utf8')
+    renameSync(tmp, path)
+    return true
+  } catch {
+    try { unlinkSync(tmp) } catch { /* nothing to clean up */ }
+    return false
+  }
+}
+
+/** Seed the in-memory counter from the persisted snapshot once per process. */
+for (const [id, count] of loadCompactionCounts()) compactionCounts.set(id, count)
+
+/**
+ * Record one successful compaction for `id`; returns the new count.
+ * @param {string} id - session id
+ * @param {{ path?: string }} [opts] - snapshot path override (tests only)
+ */
+export function noteCompaction(id, opts = {}) {
   const count = (compactionCounts.get(id) ?? 0) + 1
   compactionCounts.set(id, count)
   while (compactionCounts.size > COMPACTION_COUNT_MAX_SESSIONS) {
@@ -242,6 +293,7 @@ export function noteCompaction(id) {
     if (oldest === undefined) break
     compactionCounts.delete(oldest)
   }
+  saveCompactionCounts(compactionCounts, opts.path)
   return count
 }
 /** Compactions counted so far for `id` (0 when never seen). */
