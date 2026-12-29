@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
 import { completedCount, finishedStep, overSafePointRatio } from './safe-point.js'
@@ -23,6 +23,10 @@ import { nextNudge } from './nudge.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
 import { compactionAnchorText, bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision, noteCompaction, compactionCountOf, loadCompactionCounts, renderContextStatus } from './index.js'
 import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCTION, CORE_INSTRUCTION_MARKER } from './terse-summary.js'
+import { mkdtempSync as mkHome, statSync } from 'node:fs'
+// Everything the plugin persists (ledger, saved bash output) goes to a scratch dir, never ~/.dsh.
+process.env.COGNITEX_HOME = mkHome(join(tmpdir(), 'cognitex-test-home-'))
+const COGNITEX_TEST_HOME = process.env.COGNITEX_HOME
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -2172,4 +2176,90 @@ console.log('anchor research-gap tests ok')
   assert.equal(session.events.filter(e => e.type === 'user/message').length, 6, 'originals stay in the durable log (4 + 2 replacements)')
   assert.ok(session.events.slice(6).every(e => e.type !== 'user/message' || e.sourceEventSeqs !== undefined), 'replacements cite what they shadow')
   console.log('attribution ok')
+}
+
+// ---- ledger (workstream A) ------------------------------------------------
+{
+  const { record, formatEntry, sha256, ledgerPath, setAppender, PLUGIN_VERSION } = await import('./ledger.js')
+  setAppender(null)
+  const e = formatEntry('mask', { reason: 'stale', step: 7, tokensBefore: 100, tokensAfter: 10, before: 'abc', after: 'x' }, { sessionId: 's1' })
+  assert.equal(e.type, 'cognitex/intervention')
+  assert.equal(e.kind, 'mask'); assert.equal(e.step, 7); assert.equal(e.reason, 'stale')
+  assert.equal(e.beforeSha256, sha256('abc')); assert.equal(e.afterSha256, sha256('x'))
+  assert.equal(e.version, PLUGIN_VERSION); assert.ok(!('before' in e) && !('after' in e), 'raw text never stored in the entry')
+  // JSONL fallback: file 0600, dir 0700, one line per call.
+  assert.equal(record({ id: 'led-s1' }, 'nudge', { reason: 'threshold', callId: 'c1' }), true)
+  assert.equal(record({ id: 'led-s1' }, 'nudge', { reason: 'threshold', callId: 'c2' }), true)
+  const lines = readFileSync(ledgerPath('led-s1'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.deepEqual(lines.map(l => l.callId), ['c1', 'c2'])
+  assert.equal(statSync(ledgerPath('led-s1')).mode & 0o777, 0o600)
+  assert.equal(statSync(join(COGNITEX_TEST_HOME, 'ledger')).mode & 0o777, 0o700)
+  // Custom-event backend is preferred when dsh offers it; a throwing appender falls back to JSONL.
+  const seen = []
+  setAppender((s, type, data) => { seen.push([type, data.kind]) })
+  record({ id: 'led-s2', append() {} }, 'curate', {})
+  assert.deepEqual(seen, [['plugin:cognitex/intervention', 'curate']])
+  setAppender(() => { throw new Error('reentrant') })
+  assert.equal(record({ id: 'led-s3', append() {} }, 'curate', { reason: 'x' }), true)
+  assert.ok(existsSync(ledgerPath('led-s3')), 'append failure falls back to the JSONL file')
+  setAppender(null)
+  // Never throws: circular data, null session, hostile id.
+  const circ = {}; circ.self = circ
+  assert.doesNotThrow(() => record(null, 'error', { circ }))
+  assert.doesNotThrow(() => record({ id: '../../etc/x' }, 'error', {}))
+  assert.equal(dirname(ledgerPath('../../etc/x')), join(COGNITEX_TEST_HOME, 'ledger'), 'session id cannot escape the ledger dir')
+  assert.ok(existsSync(ledgerPath(null)), 'session-less events go to the global ledger')
+  console.log('ledger ok')
+}
+
+// Source scan: every catch in the plugin's source records to the ledger (or says why not).
+{
+  const { readFileSync: rf, readdirSync: rd } = await import('node:fs')
+  const files = rd(new URL('.', import.meta.url)).filter(f => f.endsWith('.js') && !f.startsWith('test') && f !== 'client.js')
+  const bad = []
+  for (const f of files) {
+    const src = rf(new URL(`./${f}`, import.meta.url), 'utf8')
+    const re = /\bcatch\b\s*(\([^)]*\))?\s*\{|\.catch\(/g
+    for (let m; (m = re.exec(src));) {
+      const lineStart = src.lastIndexOf('\n', m.index) + 1
+      if (/^\s*(\/\/|\*|\/\*)/.test(src.slice(lineStart, m.index + 1))) continue
+      let i = m.index + m[0].length, depth = 1
+      const open = m[0].endsWith('{') ? '{' : '('
+      const close = open === '{' ? '}' : ')'
+      for (; i < src.length && depth > 0; i++) { if (src[i] === open) depth++; else if (src[i] === close) depth-- }
+      const block = src.slice(m.index, i)
+      if (!/\brecord\(|ledger-exempt/.test(block)) bad.push(`${f}:${src.slice(0, m.index).split('\n').length}`)
+    }
+  }
+  assert.deepEqual(bad, [], `catch blocks without record(...) or "// ledger-exempt: reason": ${bad.join(', ')}`)
+  console.log('catch-scan ok')
+}
+
+// Bash cap keeps the full output with the session (not 48h /tmp) and ledgers it.
+{
+  const { statSync: st } = await import('node:fs')
+  const { ledgerPath, sha256 } = await import('./ledger.js')
+  const { reapOutputTree, OUTPUTS_MAX_AGE_MS, ANCHOR_MAX_AGE_MS: anchorAge } = await import('./index.js')
+  const big = Array.from({ length: 900 }, (_, i) => `line ${i} ${'x'.repeat(20)}`).join('\n')
+  const exec = { name: 'bash', callId: 'call/42', agent: { session: { id: 'out-sess' } } }
+  const decision = { kind: 'accept', content: [{ type: 'text', text: big }] }
+  const out = capBashDecision(exec, {}, decision, { maxChars: 2000, mode: 'head-tail' })
+  const marker = out.content[0].text
+  const path = join(COGNITEX_TEST_HOME, 'outputs', 'out-sess', 'call_42.txt')
+  assert.ok(marker.includes(path), 'marker points at the per-session outputs path')
+  assert.equal(readFileSync(path, 'utf8'), big, 'full output saved verbatim')
+  assert.equal(st(path).mode & 0o777, 0o600); assert.equal(st(dirname(path)).mode & 0o777, 0o700)
+  const entry = readFileSync(ledgerPath('out-sess'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).find(e => e.kind === 'bash-cap')
+  assert.equal(entry.fullOutputPath, path); assert.equal(entry.fullOutputSha256, sha256(big)); assert.equal(entry.fullOutputBytes, Buffer.byteLength(big))
+  assert.equal(entry.callId, 'call/42'); assert.equal(entry.beforeSha256, sha256(big)); assert.equal(entry.afterSha256, sha256(marker))
+  // wx: a repeated call id never overwrites the earlier output.
+  capBashDecision(exec, {}, { kind: 'accept', content: [{ type: 'text', text: big + 'DIFFERENT' }] }, { maxChars: 2000, mode: 'head-tail' })
+  assert.equal(readFileSync(path, 'utf8'), big, 'first output untouched')
+  assert.equal(readdirSync(dirname(path)).length, 2, 'second output stored under a new name')
+  // retention = anchor retention (30 days), swept per session dir.
+  assert.equal(OUTPUTS_MAX_AGE_MS, anchorAge)
+  const old = join(dirname(path), 'old.txt'); writeFileSync(old, 'x'); utimesSync(old, new Date(Date.now() - 31 * 864e5), new Date(Date.now() - 31 * 864e5))
+  assert.equal(reapOutputTree(join(COGNITEX_TEST_HOME, 'outputs')), 1)
+  assert.ok(!existsSync(old) && existsSync(path), 'only the >30d file is reaped')
+  console.log('bash output retention ok')
 }

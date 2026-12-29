@@ -27,6 +27,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { record, errData } from './ledger.js'
 
 /** Max chars of the first user message kept as the verbatim goal. */
 export const GOAL_MAX_CHARS = 2_000
@@ -382,8 +383,9 @@ export function writeAnchorFile(path, text) {
     writeFileSync(tmp, text, 'utf8')
     renameSync(tmp, path)
     return true
-  } catch {
-    try { unlinkSync(tmp) } catch { /* nothing to clean up */ }
+  } catch (error) {
+    record(null, 'error', errData('writeAnchorFile', error, { path }))
+    try { unlinkSync(tmp) } catch { /* ledger-exempt: nothing to clean up; the write failure is recorded above */ }
     return false
   }
 }
@@ -392,7 +394,8 @@ export function writeAnchorFile(path, text) {
 export function readAnchorFile(path) {
   try {
     return readFileSync(path, 'utf8')
-  } catch {
+  } catch (error) {
+    if (error?.code !== 'ENOENT') record(null, 'error', errData('readAnchorFile', error, { path }))
     return null
   }
 }

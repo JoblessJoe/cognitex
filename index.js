@@ -43,6 +43,7 @@ import { parseSeq, recallToolOutput } from './recall.js'
 import { NUDGE_DEFAULTS, nextNudge } from './nudge.js'
 import { labelMessage, labelSurfaceInjections, needsNoticeLabel } from './attribution.js'
 import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
+import { cognitexHome, errData, noteStep, record, sha256 } from './ledger.js'
 
 export const name = 'tool-compact-now'
 // `compaction` deliberately NOT in `inject`: that would make this plugin's
@@ -132,11 +133,26 @@ const DESCRIPTION =
  * `compact_now` tool and the automatic safe-point trigger.
  * @returns {Promise<{ compacted: false } | { compacted: true, shadowedCount: number, shadowedTokenCount: number }>}
  */
-async function compactAgent(ctx, compaction, agent, signal, window) {
+async function compactAgent(ctx, compaction, agent, signal, window, cause = 'unknown') {
   const session = agent.session
+  const usedBefore = usageOf(ctx, session).usedTokens ?? null
   const range = selectCompactableRange(session, toolPairingBalancedBefore, retainFor(ctx, compaction, session, window))
-  if (range === null) return { compacted: false }
-  return compactRange(compaction, agent, range, signal)
+  if (range === null) {
+    record(session, 'compaction', { reason: 'no-compactable-range', cause, tokensBefore: usedBefore, compacted: false })
+    return { compacted: false }
+  }
+  try {
+    const result = await compactRange(compaction, agent, range, signal)
+    record(session, 'compaction', {
+      reason: result.compacted ? 'compacted' : 'nothing-compacted', cause, compacted: result.compacted === true,
+      tokensBefore: usedBefore, tokensAfter: usageOf(ctx, session).usedTokens ?? null,
+      range, shadowedCount: result.shadowedCount ?? null, shadowedTokenCount: result.shadowedTokenCount ?? null,
+    })
+    return result
+  } catch (error) {
+    record(session, 'error', errData('compactAgent', error, { cause, range }))
+    throw error
+  }
 }
 
 /**
@@ -159,6 +175,7 @@ function retainFor(ctx, compaction, session, sharedWindow) {
     const msg = `cognitex: retainFor fell back to keep-last-node (${reason}); compaction will be more aggressive than retainRatio suggests`
     const logger = ctx.logger?.warn ?? console.warn
     logger.call(ctx.logger ?? console, msg)
+    record(session, 'compaction-fallback', { reason: 'retain-keep-last-node', detail: reason })
     queueNotice(session, msg)
   }
   try {
@@ -175,6 +192,7 @@ function retainFor(ctx, compaction, session, sharedWindow) {
       : Math.floor(window * ratio)
     return { nodes: meter.measure(session).nodes, retainTokens }
   } catch (err) {
+    record(session, 'error', errData('retainFor measurement', err))
     log(`measurement failed: ${err?.message ?? err}`)
     return {}
   }
@@ -247,7 +265,8 @@ export function loadCompactionCounts(path = COMPACTION_COUNTS_FILE) {
   let data
   try {
     data = JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
+  } catch (error) {
+    if (error?.code !== 'ENOENT') record(null, 'error', errData('loadCompactionCounts', error, { path }))
     return out
   }
   if (!data || data.version !== 1 || !data.counts || typeof data.counts !== 'object') return out
@@ -272,8 +291,9 @@ export function saveCompactionCounts(counts, path = COMPACTION_COUNTS_FILE) {
     writeFileSync(tmp, JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }), 'utf8')
     renameSync(tmp, path)
     return true
-  } catch {
-    try { unlinkSync(tmp) } catch { /* nothing to clean up */ }
+  } catch (error) {
+    record(null, 'error', errData('saveCompactionCounts', error, { path }))
+    try { unlinkSync(tmp) } catch { /* ledger-exempt: nothing to clean up; the write failure is recorded above */ }
     return false
   }
 }
@@ -348,7 +368,8 @@ export function reapAnchorFiles(dir, { maxAgeMs = ANCHOR_MAX_AGE_MS, now = Date.
   let entries
   try {
     entries = readdirSync(dir, { withFileTypes: true })
-  } catch {
+  } catch (error) {
+    if (error?.code !== 'ENOENT') record(null, 'error', errData('reapAnchorFiles readdir', error, { dir }))
     return 0 // no directory yet: nothing to reap
   }
   for (const entry of entries) {
@@ -359,15 +380,16 @@ export function reapAnchorFiles(dir, { maxAgeMs = ANCHOR_MAX_AGE_MS, now = Date.
     let stat
     try {
       stat = statSync(path)
-    } catch {
+    } catch (error) {
+      record(null, 'error', errData('reapAnchorFiles stat', error, { path }))
       continue
     }
     if (now - stat.mtimeMs <= maxAgeMs) continue
     try {
       unlinkSync(path)
       removed += 1
-    } catch {
-      /* a file we can't delete is not worth breaking boot over */
+    } catch (error) {
+      record(null, 'error', errData('reapAnchorFiles unlink', error, { path })) // not worth breaking boot over
     }
   }
   return removed
@@ -473,22 +495,55 @@ export function queueNotice(session, msg) {
   const text = String(msg).replace(/^cognitex:\s*/, '')
   const id = session?.id
   const list = id ? (pendingNotices.get(id) ?? []) : pendingGlobalNotices
-  if (list.length >= 5) return // a stuck warning loop must not flood chat
+  if (list.length >= 5) {
+    // A stuck warning loop must not flood chat; the overflow is counted and
+    // ledgered, and the count rides on the next delivered block.
+    droppedNotices.set(id ?? GLOBAL, (droppedNotices.get(id ?? GLOBAL) ?? 0) + 1)
+    record(session, 'notice', { reason: 'dropped-queue-full', text })
+    return
+  }
   list.push(text)
   if (id) pendingNotices.set(id, list)
+  record(session, 'notice', { reason: 'queued', text })
 }
-function formatNotices(list) {
-  return `[cognitex notice — plugin events you should see: ${list.join(' | ')}]`
+const GLOBAL = '\u0000global'
+const droppedNotices = new Map() // session id | GLOBAL -> notices dropped past the cap since the last delivery
+function formatNotices(list, dropped = 0) {
+  const more = dropped > 0 ? ` (+${dropped} more notices dropped; see the cognitex ledger)` : ''
+  return `[cognitex notice — plugin events you should see: ${list.join(' | ')}${more}]`
 }
-export function takeNotices(session) {
+/** Pending notices of `session` (plus process-level ones) as one labeled block, or undefined. Does not drain. */
+function deliverNotices(session) {
   const id = session?.id
   const list = id ? pendingNotices.get(id) : undefined
   if (list?.length) {
     pendingNotices.delete(id)
-    return formatNotices(list)
+    const dropped = droppedNotices.get(id) ?? 0
+    droppedNotices.delete(id)
+    return { text: formatNotices(list, dropped), count: list.length, dropped }
   }
-  if (pendingGlobalNotices.length) return formatNotices(pendingGlobalNotices.splice(0))
+  if (pendingGlobalNotices.length) {
+    const dropped = droppedNotices.get(GLOBAL) ?? 0
+    droppedNotices.delete(GLOBAL)
+    const items = pendingGlobalNotices.splice(0)
+    return { text: formatNotices(items, dropped), count: items.length, dropped }
+  }
   return undefined
+}
+export function takeNotices(session) {
+  return deliverNotices(session)?.text
+}
+/**
+ * The agent went idle: any notice still queued has no tool result to ride on
+ * until the next turn. Ledger them now (a reviewer sees them even if the chat
+ * ends here); they stay queued and are still delivered on the next result.
+ */
+function flushNoticesAtIdle(session) {
+  const id = session?.id
+  const list = id ? pendingNotices.get(id) : undefined
+  const dropped = droppedNotices.get(id) ?? 0
+  if (!list?.length && dropped === 0) return
+  record(session, 'notice', { reason: 'undelivered-at-idle', count: list?.length ?? 0, dropped, text: (list ?? []).join(' | ') })
 }
 
 // Seed the recall log from the persisted snapshot once per process (F2). A
@@ -531,10 +586,12 @@ function body(ctx, config) {
           if (tight) {
             const msg = `cognitex: subagent dispatched into a tight shared KV pool (${freeTokens} of ${share.pool} tokens free, ${running.length} running); the bigger chats will compact to make room`
             warn(msg)
+            record(agent.session, 'pool-tight', { reason: 'subagent-dispatched', freeTokens, pool: share.pool, running: running.length })
             queueNotice(agent.session, msg)
           }
-        }).catch(() => {})
+        }).catch(error => record(agent.session, 'error', errData('subagent pool check', error)))
       }
+      if (status === 'idle') flushNoticesAtIdle(agent.session)
     }
     return next?.()
   })
@@ -562,7 +619,10 @@ function body(ctx, config) {
     const target = routeOf(session)
     const pools = ctx.get('llmContextPools')
     if (!target || typeof pools?.sharedPool !== 'function') return undefined
-    const pool = await pools.sharedPool(target.provider, target.model).catch(() => undefined)
+    const pool = await pools.sharedPool(target.provider, target.model).catch(error => {
+      record(session, 'error', errData('sharedPool lookup', error, { provider: target.provider, model: target.model }))
+      return undefined
+    })
     if (!pool) return undefined
     const others = liveChats().map(({ id, agent, busy }) => ({
       id, busy, ...routeOf(agent.session), usedTokens: usageOf(ctx, agent.session).usedTokens,
@@ -637,7 +697,8 @@ function body(ctx, config) {
             }),
           }
         }
-      } catch {
+      } catch (error) {
+        record(null, 'error', errData('/cognitex/window route', error))
         // Never serve a partial body — but KEEP the session-independent
         // config even if the pool/usage queries below threw (review 2026-12-16:
         // a bare `body = {}` here silently re-killed F4 on any pool error).
@@ -679,13 +740,14 @@ function body(ctx, config) {
         throw new Error('compact_now: no compaction service is configured for this agent')
       }
       try {
-        const result = await compactAgent(ctx, compaction, exec.agent, exec.signal)
+        const result = await compactAgent(ctx, compaction, exec.agent, exec.signal, undefined, 'compact_now')
         if (result.compacted) anchorHooks.compacted(exec.agent)
         // T4: after a successful compaction, tell the model what it can still
         // recall — the ids of results still masked on the surface (append-only,
         // cache-safe; the summary prompt itself is owned by the engine).
         return { ...result, recallIds: result.compacted ? liveRecallIds(exec.agent.session) : [] }
       } catch (error) {
+        record(exec.agent.session, 'error', errData('compact_now', error))
         throw new Error(`compact_now: compaction failed: ${error instanceof Error ? error.message : String(error)}`)
       }
     },
@@ -758,6 +820,7 @@ function body(ctx, config) {
     async execute(args, exec) {
       if (!exec.agent) throw new Error('recall_output requires an owning agent session')
       const result = recallToolOutput(exec.agent.session, args.id)
+      record(exec.agent.session, 'recall', { reason: result.found ? 'recalled' : 'not-found', id: String(args.id), callId: exec.callId, truncated: result.truncated ?? false, after: result.text })
       // T6: the recall log is the policy's only state. Count a recall only for
       // a result we actually masked (its id is in the log); an id that was never
       // hidden has nothing for the policy to learn from. The row's `session`
@@ -870,8 +933,10 @@ function body(ctx, config) {
       const result = replaceAnchorSection(existing, name, args.text)
       if (!result.ok) return { updated: false, reason: result.reason }
       if (!writeAnchorFile(path, result.text)) {
+        record(exec.agent.session, 'anchor', { reason: 'model-update-write-failed', section: args.section, callId: exec.callId, path })
         return { updated: false, reason: 'the anchor file could not be written (disk error?)' }
       }
+      record(exec.agent.session, 'anchor', { reason: 'model-update', section: args.section, callId: exec.callId, before: existing, after: result.text })
       info(`cognitex: anchor section "${args.section}" updated by the model`)
       return { updated: true, section: args.section }
     },
@@ -933,12 +998,17 @@ function body(ctx, config) {
     const decision = await next()
     try {
       if (decision?.kind !== 'accept' || decision.value !== undefined) return decision
-      const text = takeNotices(exec.agent?.session)
-      if (!text) return decision
+      const delivery = deliverNotices(exec.agent?.session)
+      if (!delivery) return decision
       const content = decision.content ?? result?.content
-      if (!Array.isArray(content)) return decision
-      return { ...decision, content: [...content, { type: 'text', text }] }
-    } catch {
+      if (!Array.isArray(content)) {
+        record(exec.agent?.session, 'notice', { reason: 'delivery-skipped-no-content', callId: exec.callId, count: delivery.count, text: delivery.text })
+        return decision
+      }
+      record(exec.agent?.session, 'notice', { reason: 'delivered', callId: exec.callId, tool: exec.name, count: delivery.count, dropped: delivery.dropped, text: delivery.text })
+      return { ...decision, content: [...content, { type: 'text', text: delivery.text }] }
+    } catch (error) {
+      record(exec.agent?.session, 'error', errData('notice delivery', error, { callId: exec.callId }))
       return decision
     }
   })
@@ -949,7 +1019,10 @@ function body(ctx, config) {
   // numbers. Only the tail message changes, so the summarizer call stays a
   // prefix-cache hit. Idempotent per llm service; default on.
   if (config.terseSummary !== false) {
-    if (installTerseSummarizer(ctx)) info('cognitex: terse compaction instruction installed')
+    if (installTerseSummarizer(ctx)) {
+      record(null, 'terse-summary', { reason: 'installed' })
+      info('cognitex: terse compaction instruction installed')
+    }
   } else {
     // A live settings change can turn terse off; the wrapper (installed once
     // per llm service) stays but must pass through until the next install.
@@ -977,7 +1050,10 @@ function body(ctx, config) {
     if (anchorCfg.enabled && typeof anchorCfg.dir === 'string' && anchorCfg.dir !== '') dirs.add(anchorCfg.dir)
     let removed = 0
     for (const dir of dirs) removed += reapAnchorFiles(dir)
-    if (removed > 0) ctx.logger?.info?.(`cognitex: reaped ${removed} stale anchor file(s)`)
+    if (removed > 0) {
+      record(null, 'reap', { reason: 'stale-anchor-files', removed, dirs: [...dirs] })
+      ctx.logger?.info?.(`cognitex: reaped ${removed} stale anchor file(s)`)
+    }
   }
   if (anchorCfg.enabled) {
     if (!(Number.isInteger(anchorCfg.everySteps) && anchorCfg.everySteps >= 3)) {
@@ -1017,6 +1093,12 @@ function body(ctx, config) {
     const cap = config.summaryMaxTokens ?? scaledSummaryCap(window)
     const next = tunedConfig(compaction.config, headroom, cap)
     if (next === undefined) return
+    const changed = Object.keys(next).filter(k => JSON.stringify(next[k]) !== JSON.stringify(compaction.config?.[k]))
+    record(null, 'engine-tune', {
+      reason: 'headroom-and-summary-cap', contextWindow: window ?? null, headroom, cap,
+      from: Object.fromEntries(changed.map(k => [k, compaction.config?.[k] ?? null])),
+      to: Object.fromEntries(changed.map(k => [k, next[k]])),
+    })
     compaction.config = next
     info(`cognitex: compaction headroom set to ${headroom} tokens, summary cap ${cap}`)
   }
@@ -1037,6 +1119,7 @@ function body(ctx, config) {
       + `large hosted windows. Set headroomTokens: ${capped.suggestedHeadroom} on the preset's `
       + 'compaction-basic row, or leave cognitex\'s summaryMaxTokens on.'
     warn(msg)
+    record(agent.session, 'diagnose', { reason: 'headroom-caps-trigger', contextWindow, triggerPercent: capped.triggerPercent, triggerTokens: capped.triggerTokens, suggestedHeadroom: capped.suggestedHeadroom })
     queueNotice(agent.session, msg)
   }
 
@@ -1080,6 +1163,10 @@ function body(ctx, config) {
       freeze: freezeMessage,
     })
     if (result.masked > 0) {
+      const outdatedItems = result.items.filter(i => i.outdated)
+      const staleItems = result.items.filter(i => !i.outdated)
+      if (staleItems.length > 0) record(session, 'mask', { reason: force ? 'forced-at-compaction' : 'stale-batch', count: staleItems.length, tokensBefore: sumOf(staleItems, 'tokensBefore'), tokensAfter: sumOf(staleItems, 'tokensAfter'), items: staleItems })
+      if (outdatedItems.length > 0) record(session, 'outdated-read', { reason: force ? 'forced-at-compaction' : 'stale-batch', count: outdatedItems.length, tokensBefore: sumOf(outdatedItems, 'tokensBefore'), tokensAfter: sumOf(outdatedItems, 'tokensAfter'), items: outdatedItems })
       // T6: remember what we just hid (name + recall count) so the policy can
       // learn from whether the model asks for it back. Stale candidates carry
       // .name, but outdated reads don't — build the call map once so the
@@ -1112,6 +1199,7 @@ function body(ctx, config) {
    */
   function curate(agent, args) {
     if (mask === false) {
+      record(agent.session, 'curate', { reason: 'masking-disabled', requested: Array.isArray(args?.ids) ? args.ids.length : 0 })
       return {
         dropped: 0,
         skipped: (Array.isArray(args?.ids) ? args.ids : []).map(id => ({ id: String(id), reason: 'masking is disabled (mask: false)' })),
@@ -1146,12 +1234,17 @@ function body(ctx, config) {
     }
 
     const result = toDrop.length === 0
-      ? { masked: 0, tokensSaved: 0 }
+      ? { masked: 0, tokensSaved: 0, items: [] }
       : maskResults(session, toDrop, {
         previewChars: mask.previewChars,
         estimate,
         freeze: freezeMessage,
       })
+    record(session, 'curate', {
+      reason: result.masked > 0 ? 'dropped' : 'nothing-dropped', requested: Array.isArray(args?.ids) ? args.ids.length : 0,
+      count: result.masked, tokensBefore: sumOf(result.items, 'tokensBefore'), tokensAfter: sumOf(result.items, 'tokensAfter'),
+      skipped, items: result.items,
+    })
     if (result.masked > 0) {
       // Log what we hid so the adaptive policy sees hand-curated classes too —
       // curate fires exactly when the model judges output consumed, the
@@ -1183,9 +1276,21 @@ function body(ctx, config) {
     warn: () => {
       const msg = 'cognitex: the agent/request hook has not fired across several steps — the reply-reserve cap (maxOutputTokens) is INACTIVE. dsh deprecated this hook with no per-request replacement; if it was removed, requests no longer carry the output reserve and compaction-basic\'s trigger math changes. Check that requests still carry a maxTokens reserve.'
       warn(msg)
+      record(steppingSession, 'canary', { reason: 'agent-request-hook-silent', text: msg })
       queueNotice(steppingSession, msg)
     },
   })
+  // One ledger line per distinct (session, proposed -> effective) pair, not per request.
+  const lastReplyCap = new Map()
+  function noteReplyCap(session, step, proposed, effective) {
+    const key = `${proposed ?? 'unset'}->${effective}`
+    const id = session?.id ?? GLOBAL
+    if (lastReplyCap.get(id) === key) return
+    lastReplyCap.delete(id)
+    lastReplyCap.set(id, key)
+    if (lastReplyCap.size > 256) lastReplyCap.delete(lastReplyCap.keys().next().value)
+    record(session, 'reply-cap', { reason: 'maxTokens-capped', step, proposedMaxTokens: proposed ?? null, effectiveMaxTokens: effective })
+  }
   if (maxOutputTokens !== false) {
     ctx.on('agent/request', async (payload, next) => {
       capCanary.noteFire()
@@ -1199,8 +1304,10 @@ function body(ctx, config) {
         } else {
           cap = Math.min(cap, proposed.maxTokens)
         }
+        if (cap !== proposed.maxTokens) noteReplyCap(payload.agent?.session, payload.step, proposed.maxTokens, cap)
         return cap === proposed.maxTokens ? proposed : { ...proposed, maxTokens: cap }
-      } catch {
+      } catch (error) {
+        record(payload.agent?.session, 'error', errData('agent/request reply cap', error))
         return proposed
       }
     })
@@ -1214,6 +1321,7 @@ function body(ctx, config) {
     warn: () => {
       const msg = 'cognitex: compaction requests are flowing but none carried the known compaction instruction marker — the terse-summary swap is INACTIVE (core reworded the instruction?). Summaries will use the verbose core instruction until this is updated.'
       warn(msg)
+      record(steppingSession, 'canary', { reason: 'terse-marker-unmatched', text: msg })
       queueNotice(steppingSession, msg)
     },
   })
@@ -1234,7 +1342,8 @@ function body(ctx, config) {
           mode: bashCap,
           ...(bashCapPatterns !== undefined ? { patterns: bashCapPatterns } : {}),
         })
-      } catch {
+      } catch (error) {
+        record(exec.agent?.session, 'error', errData('bash cap', error, { callId: exec.callId }))
         return decision
       }
     })
@@ -1251,13 +1360,15 @@ function body(ctx, config) {
         const line = describeAssembly(out)
         if (!reported.has(line)) {
           reported.add(line)
+          record(null, 'system-prompt', { reason: 'assembly-report', line, summaryHints: summaryHints !== null, trimConfigured: Boolean(prompt.dropSections || prompt.sections || prompt.maxSectionChars || prompt.maxContextChars) })
           info(`cognitex: system prompt ${line}`)
         }
       }
       const trimmed = trimAssembly(out, prompt)
       // T7: append AFTER trimming so no prompt.trim config can cut it.
       return summaryHints ? withSummaryHints(trimmed, summaryHints) : trimmed
-    } catch {
+    } catch (error) {
+      record(null, 'error', errData('system-prompt/assemble', error))
       return out
     }
   })
@@ -1277,7 +1388,10 @@ function body(ctx, config) {
     ctx.on('tools/post-execute', async (exec, _result, next) => {
       if (exec.agent && exec.name === 'todo_write') {
         const done = completedCount(exec.arguments)
-        if (finishedStep(lastCompleted.get(exec.agent), done)) atSafePoint.add(exec.agent)
+        if (finishedStep(lastCompleted.get(exec.agent), done)) {
+          atSafePoint.add(exec.agent)
+          record(exec.agent.session, 'safe-point', { reason: 'todo-completed', callId: exec.callId, completed: done })
+        }
         lastCompleted.set(exec.agent, done)
       }
       return next()
@@ -1295,7 +1409,10 @@ function body(ctx, config) {
   // transition; only the ->idle edge is a boundary.
   if (config.safePointBoundaries?.idle !== false) {
     ctx.on('agent/status', async ({ status, agent }, next) => {
-      if (agent && status === 'idle') atSafePoint.add(agent)
+      if (agent && status === 'idle') {
+        atSafePoint.add(agent)
+        record(agent.session, 'safe-point', { reason: 'agent-idle' })
+      }
       return next()
     })
   }
@@ -1308,8 +1425,11 @@ function body(ctx, config) {
   ctx.on('session/event', (session, event) => {
     try {
       if (event?.type !== 'compaction/end' || event.data?.error) return
-      noteCompaction(session.id)
-    } catch { /* never break the event loop */ }
+      const count = noteCompaction(session.id)
+      record(session, 'compaction-end', { reason: 'compaction/end observed', count })
+    } catch (error) {
+      record(session, 'error', errData('compaction counter', error))
+    }
   }, { global: true })
 
   // --- 7b. task anchor: scaffold, refresh, stall watch (see anchor.js) -----
@@ -1350,10 +1470,13 @@ function body(ctx, config) {
             existing: null, goalText: goal, todos, step, now: Date.now(),
             ...(parent ? { lineage: parent } : {}),
           }))
-          if (ok) info(`cognitex: task anchor scaffolded at ${path}`)
-          else {
+          if (ok) {
+            record(session, 'anchor', { reason: 'scaffold', path, step, after: goal, ...(parent ? { lineage: parent } : {}) })
+            info(`cognitex: task anchor scaffolded at ${path}`)
+          } else {
             const msg = `cognitex: could not write the task anchor at ${path}`
             warn(msg)
+            record(session, 'anchor', { reason: 'scaffold-write-failed', path, step })
             queueNotice(session, msg)
           }
         }
@@ -1363,12 +1486,16 @@ function body(ctx, config) {
         const goal = firstUserText(session)
         if (goal) {
           st.goalFragment = goalFragment(goal)
-          writeAnchorFile(path, renderAnchorFile({ existing: existingFile, goalText: goal, todos, step, now: Date.now() }))
+          const ok = writeAnchorFile(path, renderAnchorFile({ existing: existingFile, goalText: goal, todos, step, now: Date.now() }))
+          record(session, 'anchor', { reason: ok ? 'goal-recaptured' : 'goal-recapture-write-failed', path, step, before: existingFile, after: goal })
           info('cognitex: task anchor goal re-captured (was a checkpoint preamble)')
         }
       } else if (isBoundary) {
         const next = renderAnchorFile({ existing: existingFile, goalText: firstUserText(session), todos, step, now: Date.now() })
-        if (next !== existingFile) writeAnchorFile(path, next)
+        if (next !== existingFile) {
+          const ok = writeAnchorFile(path, next)
+          record(session, 'anchor', { reason: ok ? 'refresh' : 'refresh-write-failed', path, step, before: existingFile, after: next })
+        }
       }
       const completed = completedCountOf(todos)
       st.lastCompleted = completed
@@ -1408,6 +1535,7 @@ function body(ctx, config) {
         // line is logged by the compaction/end listener). COGNITEX_TRACE
         // raises the level so verdicts become visible without tracing.
         const kept = `${liveIds.length - survival.idsLost.length}/${liveIds.length}`
+        record(agent.session, 'anchor-survival', { reason: survival.ok ? 'survived' : 'FAILED', goalLost: survival.goalLost === true, idsLost: survival.idsLost, liveIds: liveIds.length })
         if (survival.ok) info(`cognitex: compaction survived — goal kept, ${kept} recall ids still named in the summary`)
         else {
           const msg = `cognitex: compaction summary check FAILED — goal ${survival.goalLost ? 'LOST' : 'kept'}, ${kept} recall ids still named in the summary`
@@ -1439,13 +1567,15 @@ function body(ctx, config) {
         if (!agent || signal?.aborted || decision.kind === 'reject') return decision
         const text = anchorInjection(agent, step)
         if (!text) return decision
+        record(agent.session, 'anchor', { reason: 'inject-after-compaction', step, text, after: text })
         const message = createUserMessage({
           content: [{ type: 'text', text }],
           source: { kind: 'cognitex-anchor' },
         })
         const lastClaimed = decision.messages.findLastIndex(m => messages.includes(m))
         return { ...decision, messages: decision.messages.toSpliced(lastClaimed + 1, 0, message) }
-      } catch {
+      } catch (error) {
+        record(agent?.session, 'error', errData('anchor injection', error, { step }))
         return decision
       }
     })
@@ -1469,8 +1599,10 @@ function body(ctx, config) {
         const text = stall
           ? renderAnchorInjection(file, { mode: 'stall', stalledSteps: st.stall.stalledSteps, completed: st.lastCompleted })
           : renderAnchorInjection(file, { mode: 'periodic' })
+        record(exec.agent.session, 'anchor', { reason: stall ? 'inject-stall' : 'inject-periodic', callId: exec.callId, tool: exec.name, step: nextStep, text })
         return { ...decision, content: [...content, { type: 'text', text }] }
-      } catch {
+      } catch (error) {
+        record(exec.agent?.session, 'error', errData('anchor periodic/stall append', error, { callId: exec.callId }))
         return decision
       }
     })
@@ -1503,9 +1635,12 @@ function body(ctx, config) {
         // <compacted-summary> frame (core's frameSummary wrapper).
         const summary = latestSummaryText(session)
         if (summary !== undefined) {
+          record(session, 'compaction-summary', { reason: 'summary-written', tokensAfter: Math.round(summary.length / 4), after: summary })
           info(`cognitex: compaction summary ~${Math.round(summary.length / 4)} tok (~${summary.length} chars)`)
         }
-      } catch { /* never break the event loop */ }
+      } catch (error) {
+        record(session, 'error', errData('compaction summary telemetry', error))
+      }
     }, { global: true })
   }
 
@@ -1520,6 +1655,7 @@ function body(ctx, config) {
     } catch (error) {
       const msg = `cognitex: loop guard failed to start: ${error instanceof Error ? error.message : String(error)}`
       warn(msg)
+      record(null, 'error', errData('loop guard start', error))
       queueNotice(null, msg) // no session yet; rides the next tool result
     }
   }
@@ -1547,6 +1683,8 @@ function body(ctx, config) {
         //    splices) get labeled BEFORE core appends them to the session.
         let messages = decision.messages
         if (Array.isArray(messages) && messages.some(needsNoticeLabel)) {
+          const kinds = messages.filter(needsNoticeLabel).map(m => m.source?.kind ?? 'unknown')
+          record(agent.session, 'attribution', { reason: 'fresh-injection-labeled', step: undefined, count: kinds.length, sources: kinds })
           messages = messages.map(m => labelMessage(m, createUserMessage))
         }
         // 2. Older surface nodes — pre-fix history, post-compaction
@@ -1554,9 +1692,11 @@ function body(ctx, config) {
         //    messages — get model-only labeled replacement copies (the same
         //    surface-replace masking uses; the durable log keeps originals).
         const replaced = labelSurfaceInjections(agent.session, createUserMessage)
+        if (replaced > 0) record(agent.session, 'attribution', { reason: 'surface-relabeled', count: replaced })
         if (replaced > 0) info(`cognitex: attribution — labeled ${replaced} harness injection(s) already on the surface`)
         return { ...decision, messages }
-      } catch {
+      } catch (error) {
+        record(agent?.session, 'error', errData('attribution', error))
         return decision
       }
     }, { prepend: true })
@@ -1611,12 +1751,17 @@ function body(ctx, config) {
                   }
                 }
               }
-            } catch { /* never break the turn */ }
+            } catch (error) {
+              record(exec.agent.session, 'error', errData('nudge pool check', error))
+            }
           }
         }
         const extra = text && tightLine ? `${text} ${tightLine}` : (text || tightLine)
-        return extra ? { ...decision, content: [...content, { type: 'text', text: extra }] } : decision
-      } catch {
+        if (!extra) return decision
+        record(exec.agent.session, tightLine && !text ? 'pool-tight' : 'nudge', { reason: text ? 'usage-threshold' : 'pool-tight-curate-hint', callId: exec.callId, tool: exec.name, percentUsed: usageOf(ctx, exec.agent.session).percentUsed ?? null, text: extra })
+        return { ...decision, content: [...content, { type: 'text', text: extra }] }
+      } catch (error) {
+        record(exec.agent?.session, 'error', errData('nudge', error, { callId: exec.callId }))
         return decision
       }
     })
@@ -1628,6 +1773,7 @@ function body(ctx, config) {
   ctx.on('agent/pre-step', async ({ agent, step, signal }, next) => {
     if (!agent || signal?.aborted) return next()
     steppingSession = agent.session // canaries queue their notices onto this chat
+    noteStep(agent.session, step)
     let compaction
     let contextWindow
     try {
@@ -1646,6 +1792,7 @@ function body(ctx, config) {
     } catch (error) {
       const msg = `cognitex: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`
       warn(msg)
+      record(agent.session, 'error', errData('pre-step housekeeping', error, { step }))
       queueNotice(agent.session, msg)
     }
 
@@ -1657,13 +1804,16 @@ function body(ctx, config) {
       try {
         const u = usageOf(ctx, agent.session)
         appendFileSync(process.env.COGNITEX_TRACE, JSON.stringify({ t: Date.now(), step, used: u.usedTokens, pct: u.percentUsed, window: u.contextWindow, estimated: u.estimated, safePoint: wasBoundary, safeRatio, hardRatio }) + '\n')
-      } catch {}
+      } catch (error) {
+        record(agent.session, 'error', errData('COGNITEX_TRACE write', error))
+      }
     }
     try {
       anchorHooks.tick(agent, step, wasBoundary)
     } catch (error) {
       const msg = `cognitex: anchor tick failed: ${error instanceof Error ? error.message : String(error)}`
       warn(msg)
+      record(agent.session, 'error', errData('anchor tick', error, { step }))
       queueNotice(agent.session, msg)
     }
 
@@ -1684,17 +1834,22 @@ function body(ctx, config) {
       if (!overSafePointRatio(usage(), ratio)) return next()
       // Mask only here, at the compaction moment: the summary rewrites the
       // whole range anyway, so the marginal cache cost of masking is ~0.
+      const cause = safe ? 'safe-point' : share ? 'shared-pool-backstop' : 'hard-backstop'
       maskStale(agent, window ?? contextWindow, true)
-      if (!overSafePointRatio(usage(), ratio)) return next()
+      if (!overSafePointRatio(usage(), ratio)) {
+        record(agent.session, 'compaction', { reason: 'averted-by-masking', cause, ratio, step, compacted: false, tokensAfter: usage().usedTokens ?? null })
+        return next()
+      }
       if (share) info(`cognitex: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
-      if (process.env.COGNITEX_TRACE) try { appendFileSync(process.env.COGNITEX_TRACE, JSON.stringify({ t: Date.now(), event: 'cognitex-compaction', step, safe, ratio, used: usage().usedTokens }) + '\n') } catch {}
+      if (process.env.COGNITEX_TRACE) try { appendFileSync(process.env.COGNITEX_TRACE, JSON.stringify({ t: Date.now(), event: 'cognitex-compaction', step, safe, ratio, used: usage().usedTokens }) + '\n') } catch (error) { record(agent.session, 'error', errData('COGNITEX_TRACE write', error)) }
       info(`cognitex: safe-point compaction (${safe ? 'safe point' : share ? 'shared-pool backstop' : 'hard backstop'}, ratio ${ratio})`)
-      const result = await compactAgent(ctx, compaction, agent, signal, budget)
+      const result = await compactAgent(ctx, compaction, agent, signal, budget, cause)
       if (result?.compacted) anchorHooks.compacted(agent)
     } catch (error) {
       // Never break the turn: core's own pressure trigger is still the backstop.
       const msg = `cognitex: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`
       warn(msg)
+      record(agent.session, 'error', errData('safe-point compaction', error, { step }))
       queueNotice(agent.session, msg)
     }
     return next()
@@ -1974,6 +2129,11 @@ export function parseAdaptiveConfig(value) {
   return { enabled: true, minSamples }
 }
 
+/** Sum of `key` over `rows`. */
+function sumOf(rows, key) {
+  return rows.reduce((total, row) => total + (row[key] ?? 0), 0)
+}
+
 /** Values of the T6 recall log Map, as the array `adaptiveMasking` expects. */
 function recallLogEntries(log) {
   return [...log.values()]
@@ -2059,11 +2219,19 @@ export function capBashDecision(exec, result, decision, options) {
   if (!Array.isArray(content)) return decision
   const text = content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
   if (text.length <= options.maxChars) return decision
-  const capped = capBashText(text, options.maxChars, saveFullOutput(exec.callId, text, sessionPrefixOf(exec)), {
+  const saved = saveFullOutput(exec.agent?.session, exec.callId, text)
+  const capped = capBashText(text, options.maxChars, saved?.path, {
     mode: options.mode,
     ...(options.patterns !== undefined ? { patterns: options.patterns } : {}),
   })
-  if (capped === undefined) return decision
+  if (capped === undefined) {
+    record(exec.agent?.session, 'bash-cap', { reason: 'cap-not-applied', callId: exec.callId, tool: exec.name, chars: text.length })
+    return decision
+  }
+  record(exec.agent?.session, 'bash-cap', {
+    reason: saved ? 'capped' : 'capped-full-output-not-saved', callId: exec.callId, tool: exec.name, mode: options.mode,
+    before: text, after: capped, fullOutputPath: saved?.path ?? null, fullOutputBytes: saved?.bytes ?? null, fullOutputSha256: saved?.sha256 ?? null,
+  })
   return { ...decision, content: [{ type: 'text', text: capped }, ...content.filter(b => b?.type !== 'text')] }
 }
 
@@ -2107,7 +2275,8 @@ export function reapFullOutputDir(dir, { maxAgeMs = FULL_OUTPUT_MAX_AGE_MS, now 
   let entries
   try {
     entries = readdirSync(dir, { withFileTypes: true })
-  } catch {
+  } catch (error) {
+    if (error?.code !== 'ENOENT') record(null, 'error', errData('reapFullOutputDir readdir', error, { dir }))
     return 0
   }
   for (const entry of entries) {
@@ -2116,50 +2285,96 @@ export function reapFullOutputDir(dir, { maxAgeMs = FULL_OUTPUT_MAX_AGE_MS, now 
     let stat
     try {
       stat = statSync(path)
-    } catch {
+    } catch (error) {
+      record(null, 'error', errData('reapFullOutputDir stat', error, { path }))
       continue
     }
     if (now - stat.mtimeMs > maxAgeMs) {
       try {
         rmSync(path, { force: true })
         removed += 1
-      } catch {
-        /* leave a stale file we can't delete; keep saving */
+      } catch (error) {
+        record(null, 'error', errData('reapFullOutputDir unlink', error, { path })) // leave the stale file; keep saving
       }
     }
   }
   return removed
 }
 
-// Reaping the saved-output directory is O(files) per scan; doing it on every
-// capped bash call grew with uptime for no benefit (2026-12-27 review). The
-// age bound is 48 h, so at most one scan per hour is plenty.
+// Reaping is O(files) per scan; doing it on every capped bash call grew with
+// uptime for no benefit (2026-12-27 review). At most one sweep per hour.
 let lastFullOutputReap = 0
 const FULL_OUTPUT_REAP_THROTTLE_MS = 3_600_000
 
-/** Filename prefix that keeps two sessions' saved outputs apart (2026-12-27 review). */
-function sessionPrefixOf(exec) {
-  const id = exec?.agent?.session?.id
-  return typeof id === 'string' && id !== '' ? `s-${id.replace(/[^\w.-]/g, '_')}-` : ''
+/**
+ * Full bash outputs live WITH the session, not in $TMPDIR: they are what the
+ * model (and a reviewer) can no longer see once the result is capped, so they
+ * are kept as long as the session's anchor file (30 days).
+ */
+export const OUTPUTS_MAX_AGE_MS = ANCHOR_MAX_AGE_MS
+export const outputsRoot = () => join(cognitexHome(), 'outputs')
+
+/**
+ * Reap `<root>/<session>/*` files older than `maxAgeMs`, then empty session dirs.
+ * @returns {number} files removed
+ */
+export function reapOutputTree(root, { maxAgeMs = OUTPUTS_MAX_AGE_MS, now = Date.now() } = {}) {
+  let removed = 0
+  let sessions
+  try {
+    sessions = readdirSync(root, { withFileTypes: true })
+  } catch (error) {
+    if (error?.code !== 'ENOENT') record(null, 'error', errData('reapOutputTree readdir', error, { root }))
+    return 0
+  }
+  for (const dirent of sessions) {
+    if (!dirent.isDirectory()) continue
+    const dir = join(root, dirent.name)
+    removed += reapFullOutputDir(dir, { maxAgeMs, now })
+    try {
+      if (readdirSync(dir).length === 0) rmSync(dir, { recursive: false })
+    } catch (error) {
+      record(null, 'error', errData('reapOutputTree rmdir', error, { dir }))
+    }
+  }
+  return removed
 }
 
-/** Save an uncapped bash output so the model can grep it later; undefined if the write fails. */
-function saveFullOutput(callId, text, sessionPrefix = '') {
+/** Safe path segment from a session / call id. */
+const segment = id => String(id ?? 'unknown').replace(/[^\w.-]/g, '_').slice(0, 120) || 'unknown'
+
+/**
+ * Save an uncapped bash output under `<home>/outputs/<session>/<callId>.txt`
+ * (dir 0700, file 0600, `wx`: never overwrites — a repeated call id gets a
+ * numeric suffix unless the bytes are identical). Returns where it went, or
+ * undefined if the write failed (recorded as an error entry).
+ * @returns {{ path: string, bytes: number, sha256: string } | undefined}
+ */
+function saveFullOutput(session, callId, text) {
   try {
-    const dir = join(tmpdir(), 'cognitex-output')
-    mkdirSync(dir, { recursive: true })
+    const root = outputsRoot()
+    const dir = join(root, segment(session?.id))
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
     const now = Date.now()
     if (now - lastFullOutputReap >= FULL_OUTPUT_REAP_THROTTLE_MS) {
       lastFullOutputReap = now
-      reapFullOutputDir(dir, { now })
+      const removed = reapOutputTree(root, { now }) + reapFullOutputDir(join(tmpdir(), 'cognitex-output'), { now })
+      if (removed > 0) record(null, 'reap', { reason: 'old-bash-outputs', removed })
     }
-    // Session prefix: callIds are per-session and two sessions can collide on
-    // the same id; without the prefix the marker would point the model at the
-    // other session's content (2026-12-27 review).
-    const file = join(dir, `${sessionPrefix}${String(callId).replace(/[^\w.-]/g, '_')}.txt`)
-    writeFileSync(file, text)
-    return file
-  } catch {
+    const digest = sha256(text)
+    for (let n = 0; n < 100; n += 1) {
+      const file = join(dir, `${segment(callId)}${n === 0 ? '' : `-${n}`}.txt`)
+      try {
+        writeFileSync(file, text, { flag: 'wx', mode: 0o600 })
+        return { path: file, bytes: Buffer.byteLength(text), sha256: digest }
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error // ledger-exempt: rethrown to the outer catch, which records it
+        if (sha256(readFileSync(file, 'utf8')) === digest) return { path: file, bytes: Buffer.byteLength(text), sha256: digest }
+      }
+    }
+    throw new Error('too many saved outputs share one call id')
+  } catch (error) {
+    record(session, 'error', errData('saveFullOutput', error, { callId }))
     return undefined
   }
 }

@@ -16,6 +16,9 @@
  * Pure over a session-shaped object; index.js wires them up.
  */
 
+import { record, errData } from './ledger.js'
+
+
 /** Line-number range shown by a read result, from its `N: text` lines. */
 export function readRange(text) {
   let first
@@ -68,7 +71,8 @@ export function toolCallsById(session) {
       let args
       try {
         args = typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments
-      } catch {
+      } catch (error) {
+        record(null, 'error', errData('toolCallsById: unparseable tool-call arguments', error, { callId: block.id }))
         args = undefined
       }
       calls.set(block.id, { name: block.name, args })

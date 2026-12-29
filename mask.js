@@ -20,6 +20,7 @@
 
 import { originalToolResult, parseSeq } from './recall.js'
 import { toolCallsById, toolNameForCalls } from './reads.js'
+import { record, errData, sha256 } from './ledger.js'
 
 /** Opening of the stale-output marker. */
 export const MASK_TAG = '[cognitex: older tool output hidden'
@@ -367,11 +368,14 @@ export function maskedContent(blocks, seq, previewChars, markerFor = staleMarker
  * @param {{ seq: number, event: any, message: any, reason?: string }[]} candidates - a `reason`
  *   marks an outdated file read (reads.js): no preview, a different marker.
  * @param {{ previewChars: number, estimate: (message: any) => number, freeze: (message: any) => any }} deps
- * @returns {{ masked: number, tokensSaved: number }}
+ * @returns {{ masked: number, tokensSaved: number, items: { seq: number, outdated: boolean, tokensBefore: number, tokensAfter: number, beforeSha256: string, afterSha256: string }[] }}
+ *   `items`: what changed, with sha256 of the text before and after, for the ledger.
  */
 export function maskResults(session, candidates, { previewChars, estimate, freeze }) {
   let masked = 0
   let tokensSaved = 0
+  const items = []
+  const textOf = m => (Array.isArray(m?.content) ? m.content.filter(b => b?.type === 'text').map(b => b.text).join('\n') : '')
   for (const candidate of candidates) {
     const { seq, event, message } = candidate
     const markerFor = candidate.reason === undefined
@@ -391,6 +395,7 @@ export function maskResults(session, candidates, { previewChars, estimate, freez
     try {
       session.append('tool/result', { ...event.data, message: replacement }, { surfaceOp, sourceEventSeqs: [seq] })
     } catch (error) {
+      record(session, 'error', errData('maskResults: replace failed; prune closed with the unchanged message', error, { seq }))
       // The prune armed a claim the next event must consume. Close it with the
       // unchanged message, else the next unrelated replace breaks the session.
       session.append('tool/result', { ...event.data }, { surfaceOp, sourceEventSeqs: [seq] })
@@ -398,8 +403,12 @@ export function maskResults(session, candidates, { previewChars, estimate, freez
     }
     masked += 1
     tokensSaved += before - after
+    items.push({
+      seq, outdated: candidate.reason !== undefined, tokensBefore: before, tokensAfter: after,
+      beforeSha256: sha256(textOf(message)), afterSha256: sha256(textOf(replacement)),
+    })
   }
-  return { masked, tokensSaved }
+  return { masked, tokensSaved, items }
 }
 
 /**

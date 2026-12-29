@@ -34,6 +34,8 @@
  * and agent/pre-step (reset on a fresh user message).
  */
 
+import { record, errData } from './ledger.js'
+
 /**
  * Tools whose success means the world changed: they clear the loop state.
  * `bash` is deliberately NOT here even though it can mutate: it is also the
@@ -291,9 +293,14 @@ export function apply(ctx, config = {}, registry = createGuardRegistry()) {
     if (exec.agent) {
       try {
         const { action, reason } = guardFor(exec.agent).observe(exec.name, exec.arguments)
-        if (action === 'deny') return { kind: 'deny', reason }
+        if (action === 'deny') {
+          record(exec.agent.session, 'loop-guard', { reason: 'deny', callId: exec.callId, tool: exec.name, text: reason })
+          return { kind: 'deny', reason }
+        }
         if (action === 'warn') registry.setPendingWarn(exec.agent, reason)
-      } catch { /* never break the turn */ }
+      } catch (error) {
+        record(exec.agent?.session, 'error', errData('loop-guard pre-execute', error, { tool: exec.name }))
+      }
     }
     return next()
   })
@@ -309,10 +316,13 @@ export function apply(ctx, config = {}, registry = createGuardRegistry()) {
       if (warn !== undefined) {
         const content = decision?.content ?? result?.content
         if (Array.isArray(content) && decision?.kind !== 'deny') {
+          record(exec.agent.session, 'loop-guard', { reason: 'warn', callId: exec.callId, tool: exec.name, text: warn })
           return { ...decision, content: [...content, { type: 'text', text: warn }] }
         }
       }
-    } catch { /* never break the turn */ }
+    } catch (error) {
+      record(exec.agent?.session, 'error', errData('loop-guard post-execute', error, { tool: exec.name }))
+    }
     return decision
   })
 

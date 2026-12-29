@@ -21,6 +21,7 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
+import { record, errData } from './ledger.js'
 
 /** Minimum class samples before we trust the signal for that class. */
 export const ADAPTIVE_DEFAULT_MIN_SAMPLES = 3
@@ -109,7 +110,8 @@ export function loadRecallLogSnapshot(path = recallLogStorePath()) {
   let data
   try {
     data = JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
+  } catch (error) {
+    if (error?.code !== 'ENOENT') record(null, 'error', errData('loadRecallLogSnapshot', error, { path }))
     return []
   }
   if (!data || data.version !== 1 || !Array.isArray(data.entries)) return []
@@ -152,8 +154,9 @@ export function saveRecallLogSnapshot(entries, path = recallLogStorePath()) {
     writeFileSync(tmp, JSON.stringify({ version: 1, entries: out }), 'utf8')
     renameSync(tmp, path)
     return true
-  } catch {
-    try { unlinkSync(tmp) } catch { /* nothing to clean up */ }
+  } catch (error) {
+    record(null, 'error', errData('saveRecallLogSnapshot', error, { path }))
+    try { unlinkSync(tmp) } catch { /* ledger-exempt: nothing to clean up; the write failure is recorded above */ }
     return false
   }
 }
