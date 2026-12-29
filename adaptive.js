@@ -21,6 +21,7 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
+import { randomBytes } from 'node:crypto'
 import { record, errData } from './ledger.js'
 
 /** Minimum class samples before we trust the signal for that class. */
@@ -140,15 +141,24 @@ export const RECALL_LOG_SNAPSHOT_MAX = 512
  * @returns {boolean} whether the write succeeded.
  */
 export function saveRecallLogSnapshot(entries, path = recallLogStorePath()) {
-  const out = []
+  // Merge-on-save: another process may have saved since we loaded. Its rows
+  // we do not hold stay; for a shared seq our row wins but the count is the max.
+  const merged = new Map(loadRecallLogSnapshot(path).map(e => [e.seq, e]))
   for (const e of entries ?? []) {
+    if (!e || typeof e.seq !== 'number' || e.name === undefined) continue
+    const prior = merged.get(e.seq)
+    merged.delete(e.seq)
+    merged.set(e.seq, prior && prior.name === e.name ? { ...e, count: Math.max(e.count ?? 0, prior.count) } : e)
+  }
+  const out = []
+  for (const e of [...merged.values()].slice(-RECALL_LOG_SNAPSHOT_MAX)) {
     if (!e || typeof e.seq !== 'number' || e.name === undefined) continue
     // Persist the masking-session binding (2026-12-27 review); absent = legacy.
     const session = typeof e.session === 'string' && e.session !== '' ? e.session : undefined
     out.push({ seq: e.seq, name: e.name, count: e.count ?? 0, masked: e.masked !== false, ...(session ? { session } : {}) })
     if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
   }
-  const tmp = `${path}.tmp-${process.pid}`
+  const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
   try {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(tmp, JSON.stringify({ version: 1, entries: out }), 'utf8')

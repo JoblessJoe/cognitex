@@ -17,6 +17,7 @@
 
 import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync, unlinkSync, readFileSync, renameSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
+import { randomBytes } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -31,10 +32,10 @@ import {
 import { apply as applyLoopGuard, createGuardRegistry } from './loop-guard.js'
 import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
-import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
+import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finishedStep, overSafePointRatio, createCompactionGate, ABSOLUTE_BACKSTOP_RATIO, COMPACTION_COOLDOWN_DEFAULTS } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, scaledSummaryMaxTokens, scaledSummaryCap, tunedConfig } from './engine-tune.js'
-import { installTerseSummarizer, createTerseCanary } from './terse-summary.js'
+import { installTerseSummarizer, uninstallTerseSummarizer, createTerseCanary } from './terse-summary.js'
 import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, supersededReads, toolCallsById, toolNameForCalls, DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking, loadRecallLogSnapshot, saveRecallLogSnapshot } from './adaptive.js'
@@ -42,7 +43,7 @@ import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints
 import { parseSeq, recallToolOutput } from './recall.js'
 import { NUDGE_DEFAULTS, nextNudge } from './nudge.js'
 import { labelMessage, labelSurfaceInjections, needsNoticeLabel } from './attribution.js'
-import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
+import { expireBusy, poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
 import { cognitexHome, errData, noteStep, record, sha256 } from './ledger.js'
 
 export const name = 'tool-compact-now'
@@ -66,6 +67,10 @@ export const Config = z.object({
     .description('Compact at ANY step past this share of the window, even mid-task. Default 0.85; false = off.'),
   safePointRatio: off(z.number().min(0.2).max(0.95)).volatile()
     .description('Compact on its own once usage passes this share of the window and a job just finished. Default 0.65; false = never.'),
+  compactionCooldown: off(z.object({
+    steps: z.natural().min(1),
+    minGain: z.number().min(0).max(0.9),
+  })).volatile().description(`Skip a compaction when fewer than \`steps\` steps (default ${COMPACTION_COOLDOWN_DEFAULTS.steps}) passed since this chat's last one, or when the last one freed less than \`minGain\` of the window (default ${COMPACTION_COOLDOWN_DEFAULTS.minGain}). Never applies above ${ABSOLUTE_BACKSTOP_RATIO * 100}% usage. false = off.`),
   nudge: off(z.object({
     threshold: z.number().min(0.2).max(0.95),
     within: z.number().min(0.02).max(0.5),
@@ -285,9 +290,17 @@ export function loadCompactionCounts(path = COMPACTION_COUNTS_FILE) {
  * @returns {boolean} whether the write succeeded.
  */
 export function saveCompactionCounts(counts, path = COMPACTION_COUNTS_FILE) {
-  const tmp = `${path}.tmp-${process.pid}`
+  const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
   try {
     mkdirSync(dirname(path), { recursive: true })
+    // Merge-on-save: another process may have bumped other sessions since we
+    // loaded. Per id the larger count wins (counts only ever grow).
+    // File-only ids go first (oldest), so ours keep their recency order and the cap trims LRU.
+    const merged = loadCompactionCounts(path)
+    for (const [id, n] of counts) { const f = merged.get(id) ?? 0; merged.delete(id); merged.set(id, Math.max(n, f)) }
+    while (merged.size > COMPACTION_COUNT_MAX_SESSIONS) merged.delete(merged.keys().next().value)
+    counts.clear()
+    for (const [id, n] of merged) counts.set(id, n)
     writeFileSync(tmp, JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }), 'utf8')
     renameSync(tmp, path)
     return true
@@ -308,6 +321,7 @@ for (const [id, count] of loadCompactionCounts()) compactionCounts.set(id, count
  */
 export function noteCompaction(id, opts = {}) {
   const count = (compactionCounts.get(id) ?? 0) + 1
+  compactionCounts.delete(id) // delete then set: Map order is recency, so eviction below is LRU
   compactionCounts.set(id, count)
   while (compactionCounts.size > COMPACTION_COUNT_MAX_SESSIONS) {
     const oldest = compactionCounts.keys().next().value
@@ -472,7 +486,8 @@ export function apply(ctx, config = {}) {
 // session id; WeakMap/WeakSet so closed agents are collected as before.
 // The recall log is ALSO snapshotted to disk (adaptive.js) so the adaptive
 // policy survives a full process restart (F2).
-const chats = new Map() // session id -> { ref: WeakRef<agent>, busy }
+const chats = new Map() // session id -> { ref: WeakRef<agent>, busy, at: last event time (ms) }
+const compactionGate = createCompactionGate()
 const anchorState = new WeakMap() // agent -> { step, lastPercent, compactedFlag, goalFragment, stall, lastInjectStep, lastStallInject, lastCompleted }
 const warnedHeadroom = new WeakMap() // compaction service -> Set<contextWindow>
 const lastCompleted = new WeakMap() // agent -> last todo_write completed count
@@ -576,7 +591,7 @@ function body(ctx, config) {
     const id = agent?.session?.id
     if (id) {
       const fresh = !chats.has(id)
-      chats.set(id, { ref: new WeakRef(agent), busy: status !== 'idle' })
+      chats.set(id, { ref: new WeakRef(agent), busy: status !== 'idle', at: Date.now() })
       // A subagent just got dispatched: warn when the pool has no room for it.
       if (fresh && status !== 'idle' && (agent.session.header?.delegationDepth ?? 0) > 0) {
         poolShare(agent.session).then(share => {
@@ -596,6 +611,9 @@ function body(ctx, config) {
     return next?.()
   })
   const liveChats = () => {
+    expireBusy(chats, Date.now(), undefined, (id, idleMs) => {
+      record(chats.get(id)?.ref.deref()?.session ?? null, 'chat-busy-expired', { reason: 'no-event-within-ttl', chatId: id, idleMs })
+    })
     const out = []
     for (const [id, chat] of chats) {
       const agent = chat.ref.deref()
@@ -1023,6 +1041,8 @@ function body(ctx, config) {
       record(null, 'terse-summary', { reason: 'installed' })
       info('cognitex: terse compaction instruction installed')
     }
+    // Restore llm.stream when this plugin mount is disposed (a remount re-installs).
+    ctx.effect?.(() => () => { uninstallTerseSummarizer(ctx) })
   } else {
     // A live settings change can turn terse off; the wrapper (installed once
     // per llm service) stays but must pass through until the next install.
@@ -1424,6 +1444,8 @@ function body(ctx, config) {
   // anchor block so the count survives `anchor.enabled: false`.
   ctx.on('session/event', (session, event) => {
     try {
+      const chat = chats.get(session.id)
+      if (chat) chat.at = Date.now()
       if (event?.type !== 'compaction/end' || event.data?.error) return
       const count = noteCompaction(session.id)
       record(session, 'compaction-end', { reason: 'compaction/end observed', count })
@@ -1822,6 +1844,7 @@ function body(ctx, config) {
     // trigger only knows the whole pool and would fire far too late.
     const safe = safeRatio !== false && atSafePoint.has(agent)
     atSafePoint.delete(agent)
+    compactionGate.tick(agent.session.id)
     if (!compaction) return next()
     try {
       const share = await poolShare(agent.session)
@@ -1832,6 +1855,14 @@ function body(ctx, config) {
       const budget = share ? Math.max(1, window - share.reserve) : undefined
       const usage = () => withWindow(usageOf(ctx, agent.session), budget)
       if (!overSafePointRatio(usage(), ratio)) return next()
+      const percentBefore = usage().percentUsed ?? 0
+      if (config.compactionCooldown !== false) {
+        const gate = compactionGate.check(agent.session.id, percentBefore, config.compactionCooldown ?? {})
+        if (gate.skip) {
+          record(agent.session, 'compaction', { reason: gate.reason, cause: safe ? 'safe-point' : share ? 'shared-pool-backstop' : 'hard-backstop', ratio, step, compacted: false, percentUsed: percentBefore, sinceLastSteps: gate.sinceLast, lastGain: gate.lastGain })
+          return next()
+        }
+      }
       // Mask only here, at the compaction moment: the summary rewrites the
       // whole range anyway, so the marginal cache cost of masking is ~0.
       const cause = safe ? 'safe-point' : share ? 'shared-pool-backstop' : 'hard-backstop'
@@ -1844,7 +1875,10 @@ function body(ctx, config) {
       if (process.env.COGNITEX_TRACE) try { appendFileSync(process.env.COGNITEX_TRACE, JSON.stringify({ t: Date.now(), event: 'cognitex-compaction', step, safe, ratio, used: usage().usedTokens }) + '\n') } catch (error) { record(agent.session, 'error', errData('COGNITEX_TRACE write', error)) }
       info(`cognitex: safe-point compaction (${safe ? 'safe point' : share ? 'shared-pool backstop' : 'hard backstop'}, ratio ${ratio})`)
       const result = await compactAgent(ctx, compaction, agent, signal, budget, cause)
-      if (result?.compacted) anchorHooks.compacted(agent)
+      if (result?.compacted) {
+        anchorHooks.compacted(agent)
+        compactionGate.done(agent.session.id, Math.max(0, (percentBefore - (usage().percentUsed ?? percentBefore)) / 100))
+      }
     } catch (error) {
       // Never break the turn: core's own pressure trigger is still the backstop.
       const msg = `cognitex: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`

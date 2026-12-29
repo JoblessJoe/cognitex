@@ -69,3 +69,21 @@ export function poolPressure(pool, running, reserve) {
 
 /** Usage fraction at which a chat on a shared pool compacts at ANY step, not just at a safe point. */
 export const SHARED_BACKSTOP_RATIO = 0.85
+
+/** A chat with no agent/status or session event for this long is no longer counted as busy. */
+export const CHAT_BUSY_TTL_MS = 10 * 60 * 1000
+
+/**
+ * Flip `busy` off for chats whose last event is older than `ttl` (a crashed
+ * or aborted run never reports idle). `onExpire(id, idleMs)` is called per
+ * expired chat so the caller can ledger it.
+ * @param {Map<string, { busy: boolean, at?: number }>} chats
+ */
+export function expireBusy(chats, now, ttl = CHAT_BUSY_TTL_MS, onExpire = () => {}) {
+  for (const [id, chat] of chats) {
+    if (chat.busy && now - (chat.at ?? 0) > ttl) {
+      chat.busy = false
+      onExpire(id, now - (chat.at ?? 0))
+    }
+  }
+}

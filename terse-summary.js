@@ -27,7 +27,7 @@ const SUMMARY_OPEN_TAG = '<compacted-summary>'
 
 /** The terse replacement instruction (proposal edits 1-3 applied). */
 export const TERSE_COMPACTION_INSTRUCTION = [
-  '- You are now acting as a compaction engine for this AI coding assistant. Output TEXT ONLY: never call a tool, never continue the task. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.',
+  'You are now acting as a compaction engine for this AI coding assistant. Output TEXT ONLY: never call a tool, never continue the task. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.',
   '',
   'Output EXACTLY the Markdown structure below: keep every section, in order. Use terse bullets, not prose paragraphs. Write "(none)" for an empty section — never drop a section.',
   '',
@@ -57,7 +57,7 @@ export const TERSE_COMPACTION_INSTRUCTION = [
   '- [running tallies that must survive: tests run and how many failed, files created/edited, goals completed vs pending. State them as explicit numbers, e.g. "tests: 12 run, 2 failed"]',
   '',
   'Rules:',
-  '- Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.',
+  '- Reply in the language of the conversation, in concise engineering prose. Keep exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments copy-only (never translate them).',
   '- Numbers, IDs, versions, and counts are COPY-ONLY: copy them character-for-character from the conversation. Never round, reformat, or reconstruct them from memory.',
   '- Capture user feedback and explicit instructions faithfully, especially corrections.',
   '- Do NOT mention this summarization request or that the context was compacted.',
@@ -99,7 +99,7 @@ export function swapTerseInstruction(options) {
  * @param {boolean} [enabled] - false keeps the wrapper but passes through.
  * @returns {boolean} true when the wrapper was newly installed.
  */
-/** @type {WeakMap<object, { enabled: boolean }>} llm service -> live switch */
+/** @type {WeakMap<object, { enabled: boolean, original: Function, wrapper: Function }>} llm service -> live switch + restore info */
 const installed = new WeakMap()
 export function installTerseSummarizer(ctx, enabled = true) {
   const llm = ctx.get?.('llm') ?? ctx.llm
@@ -109,10 +109,11 @@ export function installTerseSummarizer(ctx, enabled = true) {
     existing.enabled = enabled
     return false
   }
-  const state = { enabled }
+  const original = llm.stream
+  const bound = original.bind(llm)
+  const state = { enabled, original, wrapper: undefined }
   installed.set(llm, state)
-  const original = llm.stream.bind(llm)
-  llm.stream = options => {
+  llm.stream = state.wrapper = options => {
     if (state.enabled) noteCompactionRequest(options)
     const out = state.enabled ? swapTerseInstruction(options) : options
     if (options?.purpose === 'compaction') {
@@ -125,8 +126,27 @@ export function installTerseSummarizer(ctx, enabled = true) {
         ...(reason === 'swapped' ? { instructionSha256: sha256(TERSE_COMPACTION_INSTRUCTION), instructionChars: TERSE_COMPACTION_INSTRUCTION.length } : {}),
       })
     }
-    return original(out)
+    return bound(out)
   }
+  return true
+}
+
+/**
+ * Put the original `llm.stream` back (plugin dispose). Leaves it alone when
+ * someone else wrapped on top of ours since: restoring then would drop theirs.
+ * @returns {boolean} true when the original was restored.
+ */
+export function uninstallTerseSummarizer(ctx) {
+  const llm = ctx.get?.('llm') ?? ctx.llm
+  const state = llm && typeof llm === 'object' ? installed.get(llm) : undefined
+  if (!state) return false
+  installed.delete(llm)
+  if (llm.stream !== state.wrapper) {
+    record(null, 'terse-summary', { reason: 'uninstall-skipped-foreign-wrapper' })
+    return false
+  }
+  llm.stream = state.original
+  record(null, 'terse-summary', { reason: 'uninstalled' })
   return true
 }
 
@@ -147,10 +167,17 @@ export function terseCanaryState() {
 
 function noteCompactionRequest(options) {
   if (options === null || typeof options !== 'object' || options.purpose !== 'compaction') return
-  const state = terseCanaryState()
-  state.compactionRequests += 1
   const messages = Array.isArray(options.messages) ? options.messages : []
   const last = messages[messages.length - 1]
+  // Known compaction path = the core summarizer shape: replayed conversation
+  // + a FINAL user message. Any other `purpose: 'compaction'` call is not ours
+  // to judge; it is ledgered, never counted toward the canary.
+  if (!last || typeof last !== 'object' || last.role !== 'user') {
+    record(null, 'terse-swap', { reason: 'not-summarizer-shape' })
+    return
+  }
+  const state = terseCanaryState()
+  state.compactionRequests += 1
   const text = last && typeof last === 'object'
     ? (typeof last.content === 'string'
         ? last.content
