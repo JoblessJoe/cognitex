@@ -81,5 +81,11 @@ export function createCompactionGate() {
       const s = touch(id)
       s.last = { at: s.n, gain }
     },
+    // A failed compaction (e.g. "summary is not smaller") must back off like a useless one,
+    // or every safe point wastes a summarizer call and queues another failure notice.
+    failed(id) {
+      const s = touch(id)
+      s.last = { at: s.n, gain: 0, failed: true }
+    },
   }
 }

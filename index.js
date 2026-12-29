@@ -1352,6 +1352,7 @@ function body(ctx, config) {
     })
     firstMaskCheck(session, result)
     if (result.masked > 0) {
+      absorbUsageDrop(agent, usageOf(ctx, session).percentUsed)
       const outdatedItems = result.items.filter(i => i.outdated)
       const staleItems = result.items.filter(i => !i.outdated)
       if (staleItems.length > 0) record(session, 'mask', { reason: 'stale', trigger: force ? 'forced-at-compaction' : 'stale-batch', ...policy, count: staleItems.length, tokensBefore: sumOf(staleItems, 'tokensBefore'), tokensAfter: sumOf(staleItems, 'tokensAfter'), items: staleItems })
@@ -1436,6 +1437,7 @@ function body(ctx, config) {
       skipped, items: result.items,
     })
     if (result.masked > 0) {
+      absorbUsageDrop(agent, usageOf(ctx, session).percentUsed)
       // Log what we hid so the adaptive policy sees hand-curated classes too —
       // curate fires exactly when the model judges output consumed, the
       // strongest "safe to mask" signal there is (REVIEW-2026-12-16 B4).
@@ -2070,6 +2072,7 @@ function body(ctx, config) {
         compactionGate.done(agent.session.id, Math.max(0, (percentBefore - (usage().percentUsed ?? percentBefore)) / 100))
       }
     } catch (error) {
+      compactionGate.failed(agent.session.id)
       // Never break the turn: core's own pressure trigger is still the backstop.
       const msg = `cognitex: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`
       warn(msg)
@@ -2078,6 +2081,16 @@ function body(ctx, config) {
     }
     return next()
   }, { prepend: true })
+}
+
+/**
+ * A usage drop caused by our own masking/curate is not a compaction: move the
+ * anchor's last-seen percent down so the >15-point drop heuristic (anchorInjection)
+ * does not read it as one (false anchor re-injection and a false "goal LOST" notice).
+ */
+export function absorbUsageDrop(agent, percent) {
+  const st = anchorState.get(agent)
+  if (st && typeof percent === 'number') st.lastPercent = percent
 }
 
 /** Reply reserve per request. Room for reasoning plus a large edit, far below 256k. */
