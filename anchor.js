@@ -25,7 +25,8 @@
  * Pure helpers only; index.js wires them to the session hooks and the file.
  */
 
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { writeFileSafe } from './safefs.js'
 import { dirname, join } from 'node:path'
 import { record, errData } from './ledger.js'
 
@@ -377,15 +378,11 @@ function oneLine(text, max) {
  * @returns {boolean} whether the write succeeded.
  */
 export function writeAnchorFile(path, text) {
-  const tmp = `${path}.tmp-${process.pid}`
   try {
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(tmp, text, 'utf8')
-    renameSync(tmp, path)
+    writeFileSafe(path, text)
     return true
   } catch (error) {
     record(null, 'error', errData('writeAnchorFile', error, { path }))
-    try { unlinkSync(tmp) } catch { /* ledger-exempt: nothing to clean up; the write failure is recorded above */ }
     return false
   }
 }

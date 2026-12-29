@@ -15,9 +15,10 @@
  * @module dsh-compact-now
  */
 
-import { mkdirSync, existsSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync, unlinkSync, readFileSync, renameSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { join, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
@@ -44,6 +45,7 @@ import { NUDGE_DEFAULTS, nextNudge } from './nudge.js'
 import { labelMessage, labelSurfaceInjections, needsNoticeLabel } from './attribution.js'
 import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
 import { cognitexHome, errData, noteStep, record, sha256 } from './ledger.js'
+import { appendSafe, assertOwnedPlain, ensureDir, writeFileSafe } from './safefs.js'
 
 export const name = 'tool-compact-now'
 // `compaction` deliberately NOT in `inject`: that would make this plugin's
@@ -83,7 +85,7 @@ export const Config = z.object({
   })).volatile().description('Hide old, big tool output (recallable). false = never.'),
   bashMaxChars: off(z.natural().min(1000)).volatile().description('Cut one bash result longer than this. Default 8000; false = no cap.'),
   bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
-  bashCapPatterns: z.string().volatile().description('Regex for error lines when bashCap is "errors".'),
+  bashCapPatterns: z.string().max(200).volatile().description('Regex for error lines when bashCap is "errors".'),
   maxOutputTokens: off(z.natural().min(1024)).volatile().description('Reply reserve per request. Default 16384; false = leave as is.'),
   summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Force compaction headroom AND summary cap to this value. Default (unset): headroom ~5% of the window, summary cap ~12% (both 4096-16384); false = leave the engine alone.'),
   adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).volatile().description('Learn from recall_output which output is safe to hide sooner.'),
@@ -103,6 +105,13 @@ export const Config = z.object({
     alternationMin: z.natural().min(3).max(20),
     ignoreTools: z.array(z.string()),
   })).volatile().description('Loop guard v2: warn then deny on repeated (near-)identical calls, alternating A-B-A-B runs, and retrying failed calls. false = off (dsh-loop-breaker v1 does not need to be installed).'),
+  prompt: z.object({
+    report: z.boolean(),
+    dropSections: z.array(z.string()),
+    sections: z.dict(z.string()),
+    maxSectionChars: off(z.natural().min(1)),
+    maxContextChars: off(z.natural().min(1)),
+  }).volatile().description('System-prompt assembly: report section sizes, drop/replace sections, cap section/context size.'),
   attribution: z.boolean().volatile().description('Label harness-injected user-role messages (agent instructions, runtime context, subagent results, compaction checkpoints, ...) with their source and "NOT sent by the user", so weak models stop reading repeated injections as user messages. Default true; false = off.'),
 })
 
@@ -252,7 +261,7 @@ function usageOf(ctx, session) {
  */
 const compactionCounts = new Map()
 const COMPACTION_COUNT_MAX_SESSIONS = 512
-export const COMPACTION_COUNTS_FILE = join(homedir(), '.dsh', 'cognitex', 'compactions.json')
+export const compactionCountsPath = () => join(cognitexHome(), 'compactions.json')
 
 /**
  * Read the persisted counter snapshot. Returns an empty Map on any problem
@@ -260,7 +269,7 @@ export const COMPACTION_COUNTS_FILE = join(homedir(), '.dsh', 'cognitex', 'compa
  * @param {string} [path]
  * @returns {Map<string, number>}
  */
-export function loadCompactionCounts(path = COMPACTION_COUNTS_FILE) {
+export function loadCompactionCounts(path = compactionCountsPath()) {
   const out = new Map()
   let data
   try {
@@ -284,16 +293,12 @@ export function loadCompactionCounts(path = COMPACTION_COUNTS_FILE) {
  * @param {string} [path]
  * @returns {boolean} whether the write succeeded.
  */
-export function saveCompactionCounts(counts, path = COMPACTION_COUNTS_FILE) {
-  const tmp = `${path}.tmp-${process.pid}`
+export function saveCompactionCounts(counts, path = compactionCountsPath()) {
   try {
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(tmp, JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }), 'utf8')
-    renameSync(tmp, path)
+    writeFileSafe(path, JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }))
     return true
   } catch (error) {
     record(null, 'error', errData('saveCompactionCounts', error, { path }))
-    try { unlinkSync(tmp) } catch { /* ledger-exempt: nothing to clean up; the write failure is recorded above */ }
     return false
   }
 }
@@ -399,6 +404,121 @@ export function reapAnchorFiles(dir, { maxAgeMs = ANCHOR_MAX_AGE_MS, now = Date.
 export const ANCHOR_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 /** Whether the startup sweep of ~/.dsh/anchors already ran this process. */
 let reapedAnchorDirs = false
+
+
+// ---- dsh compatibility gate (S5) --------------------------------------------
+/** History rewrites (masking, curate, attribution relabel) were only tested against this dsh-compaction range. */
+export const TESTED_DSH_RANGE = { min: '0.2.0-rc.2', maxExclusive: '0.3.0' }
+
+function parseVer(v) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([\w.]+))?/.exec(String(v ?? ''))
+  return m ? { n: [+m[1], +m[2], +m[3]], pre: m[4]?.split('.') } : null
+}
+/** semver-ish compare (prerelease < release; prerelease ids compared piecewise). */
+function cmpVer(a, b) {
+  for (let i = 0; i < 3; i += 1) if (a.n[i] !== b.n[i]) return a.n[i] < b.n[i] ? -1 : 1
+  if (!a.pre && !b.pre) return 0
+  if (!a.pre) return 1
+  if (!b.pre) return -1
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i += 1) {
+    const x = a.pre[i]; const y = b.pre[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const nx = /^\d+$/.test(x); const ny = /^\d+$/.test(y)
+    if (nx && ny) return +x < +y ? -1 : 1
+    if (nx !== ny) return nx ? -1 : 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
+/** @returns {{ ok: boolean, unknown?: boolean, version?: string }} unknown versions are allowed (recorded by the caller). */
+export function checkDshCompat(version) {
+  const v = parseVer(version)
+  if (!v) return { ok: true, unknown: true }
+  const ok = cmpVer(v, parseVer(TESTED_DSH_RANGE.min)) >= 0 && cmpVer(v, parseVer(TESTED_DSH_RANGE.maxExclusive)) < 0
+  return { ok, version: String(version) }
+}
+let forcedDshVersion = null
+/** Test seam: pretend this dsh version is installed (undefined resets to detection). */
+export function setDshVersionForTest(v) { forcedDshVersion = v === undefined ? null : v }
+/** Installed `@deepseek-ai/dsh-compaction` version, or undefined when it can't be found. */
+function detectDshVersion() {
+  if (forcedDshVersion !== null) return forcedDshVersion
+  try {
+    let dir = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-compaction')))
+    for (let i = 0; i < 6; i += 1, dir = dirname(dir)) {
+      try {
+        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+        if (pkg.name === '@deepseek-ai/dsh-compaction') return pkg.version
+      } catch { /* ledger-exempt: no package.json at this level; keep walking up */ }
+    }
+  } catch { /* ledger-exempt: package not resolvable; version stays unknown and the caller records that */ }
+  return undefined
+}
+let compatNoticed = false
+
+// ---- bashCapPatterns validation (B12) ---------------------------------------
+const BASH_PATTERN_MAX_LEN = 200
+/** Heuristic ReDoS guard: a quantified group that itself contains a quantifier, e.g. (a+)+ or (.*)*. */
+const NESTED_QUANTIFIER = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d)/
+/**
+ * Compile the user's error-line regex. Never throws: a bad value yields
+ * `{ pattern: undefined, fallback: <reason> }` (the caller records it and the
+ * default pattern is used). `undefined` input = nothing configured.
+ * @returns {{ pattern?: RegExp, fallback: string | null }}
+ */
+export function compileBashCapPattern(value) {
+  if (value === undefined) return { pattern: undefined, fallback: null }
+  const source = value instanceof RegExp ? value.source : value
+  if (typeof source !== 'string') return { pattern: undefined, fallback: 'wrong-type' }
+  if (source.length > BASH_PATTERN_MAX_LEN) return { pattern: undefined, fallback: 'too-long' }
+  if (NESTED_QUANTIFIER.test(source)) return { pattern: undefined, fallback: 'nested-quantifier' }
+  try {
+    return { pattern: value instanceof RegExp ? value : new RegExp(source, 'i'), fallback: null }
+  } catch {
+    return { pattern: undefined, fallback: 'invalid-regex' } // ledger-exempt: returned as `fallback`, the caller records it
+  }
+}
+
+// ---- COGNITEX_TRACE (S8) ----------------------------------------------------
+/**
+ * Where a debug trace may be written: inside COGNITEX_HOME (dirs are ours), or
+ * an existing/new plain file whose parent directory path has no symlinks. The
+ * append itself is O_NOFOLLOW + owner-checked.
+ * @returns {{ ok: boolean, path?: string, inside?: boolean, reason?: string }}
+ */
+export function traceTarget(path) {
+  if (!path) return { ok: false, reason: 'unset' }
+  const abs = resolve(path)
+  const rel = relative(resolve(cognitexHome()), abs)
+  const inside = rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+  try {
+    if (inside) { ensureDir(dirname(abs)); assertOwnedPlain(abs); return { ok: true, path: abs, inside } }
+    if (realpathSync(dirname(abs)) !== dirname(abs)) return { ok: false, reason: 'symlinked-parent' }
+    const st = assertOwnedPlain(abs)
+    if (st && !st.isFile()) return { ok: false, reason: 'not-a-file' }
+    return { ok: true, path: abs, inside }
+  } catch (error) {
+    return { ok: false, reason: error?.code === 'ESYMLINK' ? 'symlink' : String(error?.message ?? error) } // ledger-exempt: returned as `reason`, the caller records it
+  }
+}
+let traceRejected = false
+/** One trace line; any problem is recorded (rejection once per process). */
+function traceWrite(session, obj) {
+  const want = process.env.COGNITEX_TRACE
+  if (!want) return
+  const t = traceTarget(want)
+  if (!t.ok) {
+    if (!traceRejected) { traceRejected = true; record(session, 'notice', { reason: 'trace-path-rejected', path: want, why: t.reason }) }
+    return
+  }
+  try {
+    appendSafe(t.path, JSON.stringify({ t: Date.now(), ...obj }) + '\n', { mkdir: false })
+  } catch (error) {
+    record(session, 'error', errData('COGNITEX_TRACE write', error))
+  }
+}
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -955,7 +1075,18 @@ function body(ctx, config) {
   if (summaryMaxTokens !== false && !(Number.isInteger(summaryMaxTokens) && summaryMaxTokens > 0)) {
     throw new Error(`cognitex: summaryMaxTokens must be a positive integer, or false (got ${summaryMaxTokens})`)
   }
-  const mask = config.mask === false ? false : { ...MASK_DEFAULTS, ...(config.mask ?? {}) }
+  const dshVersion = detectDshVersion()
+  const compat = checkDshCompat(dshVersion)
+  const rewritesOk = compat.ok
+  if (compat.unknown) record(null, 'compat', { reason: 'dsh-version-unknown', tested: TESTED_DSH_RANGE })
+  if (!rewritesOk) {
+    record(null, 'compat', { reason: 'dsh-version-untested', dshVersion, tested: TESTED_DSH_RANGE, disabled: ['mask', 'curate', 'attribution'] })
+    if (!compatNoticed) {
+      compatNoticed = true
+      queueNotice(null, `cognitex: dsh ${dshVersion} is outside the tested range (>=${TESTED_DSH_RANGE.min} <${TESTED_DSH_RANGE.maxExclusive}); history rewrites (masking, attribution labels) are OFF. Compaction, anchor and loop guard still run.`)
+    }
+  }
+  const mask = config.mask === false || !rewritesOk ? false : { ...MASK_DEFAULTS, ...(config.mask ?? {}) }
   const adaptive = parseAdaptiveConfig(config.adaptive)
   // T6: the recall log (module-scoped, W13) — one entry per masked id
   // (seq -> { name, count, masked }). The only state the adaptive policy
@@ -976,11 +1107,11 @@ function body(ctx, config) {
   if (bashCap !== 'head-tail' && bashCap !== 'errors') {
     throw new Error(`cognitex: bashCap must be "head-tail" or "errors" (got ${bashCap})`)
   }
-  let bashCapPatterns
-  if (config.bashCapPatterns !== undefined) {
-    if (config.bashCapPatterns instanceof RegExp) bashCapPatterns = config.bashCapPatterns
-    else if (typeof config.bashCapPatterns === 'string') bashCapPatterns = new RegExp(config.bashCapPatterns, 'i')
-    else throw new Error(`cognitex: bashCapPatterns must be a string or RegExp (got ${typeof config.bashCapPatterns})`)
+  const compiled = compileBashCapPattern(config.bashCapPatterns)
+  const bashCapPatterns = compiled.pattern
+  if (compiled.fallback) {
+    record(null, 'config', { reason: 'bashCapPatterns-fallback', why: compiled.fallback, length: String(config.bashCapPatterns?.source ?? config.bashCapPatterns ?? '').length })
+    queueNotice(null, `cognitex: bashCapPatterns rejected (${compiled.fallback}); using the default error pattern.`)
   }
   const prompt = { report: true, ...(config.prompt ?? {}) }
   // T7: steer the compaction summary by injecting a conditional guidance
@@ -1124,13 +1255,36 @@ function body(ctx, config) {
   }
 
   // --- 3. batched masking of stale tool output (see mask.js) -------------
+  let maskChecked = false
+  let maskBroken = false
+  /**
+   * First-use integrity self-check (S5): after the first mask in this mount,
+   * every hidden result must be both live as a marker and recoverable (original
+   * event still in the log). If not, masking switches itself off.
+   */
+  function firstMaskCheck(session, result) {
+    if (maskChecked || !(result?.masked > 0)) return
+    maskChecked = true
+    try {
+      const live = new Set(liveRecallIds(session, { max: Number.MAX_SAFE_INTEGER }))
+      const bad = result.items.filter(i => !live.has(String(i.seq)) || !session.eventAt(i.seq)).map(i => i.seq)
+      if (bad.length === 0) { record(session, 'compat', { reason: 'mask-selfcheck-ok', count: result.items.length }); return }
+      maskBroken = true
+      record(session, 'compat', { reason: 'mask-selfcheck-failed', badSeqs: bad.slice(0, 20), count: bad.length })
+      queueNotice(session, 'cognitex: masking self-check failed (hidden output not recoverable); masking is OFF for this run.')
+    } catch (error) {
+      maskBroken = true
+      record(session, 'error', errData('mask self-check', error))
+    }
+  }
+
   /**
    * Mask stale tool output. With `force`, mask whatever is stale; otherwise
    * only once it adds up to `batchRatio` of the window, so the prompt cache
    * is invalidated rarely.
    */
   function maskStale(agent, contextWindow, force) {
-    if (mask === false) return { masked: 0, tokensSaved: 0 }
+    if (mask === false || maskBroken) return { masked: 0, tokensSaved: 0 }
     const meter = ctx.get('tokenMeter')
     if (typeof meter?.estimateMessage !== 'function') return { masked: 0, tokensSaved: 0 }
     const session = agent.session
@@ -1162,6 +1316,7 @@ function body(ctx, config) {
       estimate: m => meter.estimateMessage(m),
       freeze: freezeMessage,
     })
+    firstMaskCheck(session, result)
     if (result.masked > 0) {
       const outdatedItems = result.items.filter(i => i.outdated)
       const staleItems = result.items.filter(i => !i.outdated)
@@ -1198,7 +1353,7 @@ function body(ctx, config) {
    * @returns {{ dropped: number, skipped: { id: string, reason: string }[], tokensSaved: number, recallIds: string[] }}
    */
   function curate(agent, args) {
-    if (mask === false) {
+    if (mask === false || maskBroken) {
       record(agent.session, 'curate', { reason: 'masking-disabled', requested: Array.isArray(args?.ids) ? args.ids.length : 0 })
       return {
         dropped: 0,
@@ -1240,6 +1395,7 @@ function body(ctx, config) {
         estimate,
         freeze: freezeMessage,
       })
+    firstMaskCheck(session, result)
     record(session, 'curate', {
       reason: result.masked > 0 ? 'dropped' : 'nothing-dropped', requested: Array.isArray(args?.ids) ? args.ids.length : 0,
       count: result.masked, tokensBefore: sumOf(result.items, 'tokensBefore'), tokensAfter: sumOf(result.items, 'tokensAfter'),
@@ -1668,7 +1824,7 @@ function body(ctx, config) {
   // same message for the 5th time" — observed verbatim across 7+ sessions
   // (BUGS.md 2026-12-22). Every non-user-authored user-role block gets one
   // leading line naming its source and stating it is not from the user.
-  if (config.attribution !== false) {
+  if (config.attribution !== false && rewritesOk) {
     // `prepend`: this must be the OUTERMOST pre-step listener. agent-instructions
     // dedups its reconciliation batches by deep-equality against
     // decision.messages inside ITS post-next() phase — if labels were applied
@@ -1803,7 +1959,7 @@ function body(ctx, config) {
     if (process.env.COGNITEX_TRACE) {
       try {
         const u = usageOf(ctx, agent.session)
-        appendFileSync(process.env.COGNITEX_TRACE, JSON.stringify({ t: Date.now(), step, used: u.usedTokens, pct: u.percentUsed, window: u.contextWindow, estimated: u.estimated, safePoint: wasBoundary, safeRatio, hardRatio }) + '\n')
+        traceWrite(agent.session, { step, used: u.usedTokens, pct: u.percentUsed, window: u.contextWindow, estimated: u.estimated, safePoint: wasBoundary, safeRatio, hardRatio })
       } catch (error) {
         record(agent.session, 'error', errData('COGNITEX_TRACE write', error))
       }
@@ -1841,7 +1997,7 @@ function body(ctx, config) {
         return next()
       }
       if (share) info(`cognitex: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
-      if (process.env.COGNITEX_TRACE) try { appendFileSync(process.env.COGNITEX_TRACE, JSON.stringify({ t: Date.now(), event: 'cognitex-compaction', step, safe, ratio, used: usage().usedTokens }) + '\n') } catch (error) { record(agent.session, 'error', errData('COGNITEX_TRACE write', error)) }
+      traceWrite(agent.session, { event: 'cognitex-compaction', step, safe, ratio, used: usage().usedTokens })
       info(`cognitex: safe-point compaction (${safe ? 'safe point' : share ? 'shared-pool backstop' : 'hard backstop'}, ratio ${ratio})`)
       const result = await compactAgent(ctx, compaction, agent, signal, budget, cause)
       if (result?.compacted) anchorHooks.compacted(agent)
@@ -2214,7 +2370,6 @@ export function rehydrationHint(recallIds) {
 export function capBashDecision(exec, result, decision, options) {
   const isBash = exec?.name === 'bash' || exec?.name === 'job_output'
   if (!isBash || decision?.kind !== 'accept' || decision.value !== undefined) return decision
-  if (result?.isError) return decision
   const content = decision.content ?? result?.content
   if (!Array.isArray(content)) return decision
   const text = content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
@@ -2229,7 +2384,7 @@ export function capBashDecision(exec, result, decision, options) {
     return decision
   }
   record(exec.agent?.session, 'bash-cap', {
-    reason: saved ? 'capped' : 'capped-full-output-not-saved', callId: exec.callId, tool: exec.name, mode: options.mode,
+    reason: saved ? 'capped' : 'capped-full-output-not-saved', ...(result?.isError ? { isError: true } : {}), ...(saved?.truncated ? { fullOutputTruncated: true, fullOutputOriginalBytes: saved.originalBytes } : {}), callId: exec.callId, tool: exec.name, mode: options.mode,
     before: text, after: capped, fullOutputPath: saved?.path ?? null, fullOutputBytes: saved?.bytes ?? null, fullOutputSha256: saved?.sha256 ?? null,
   })
   return { ...decision, content: [{ type: 'text', text: capped }, ...content.filter(b => b?.type !== 'text')] }
@@ -2343,33 +2498,56 @@ export function reapOutputTree(root, { maxAgeMs = OUTPUTS_MAX_AGE_MS, now = Date
 /** Safe path segment from a session / call id. */
 const segment = id => String(id ?? 'unknown').replace(/[^\w.-]/g, '_').slice(0, 120) || 'unknown'
 
+/** Per saved bash output: bytes kept (tail). Per session: total bytes across its saved outputs. */
+export const OUTPUT_MAX_BYTES = 5 * 1024 * 1024
+export const OUTPUT_SESSION_MAX_BYTES = 100 * 1024 * 1024
+
+function dirBytes(dir) {
+  let total = 0
+  for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isFile()) total += statSync(join(dir, e.name)).size
+  return total
+}
+
 /**
  * Save an uncapped bash output under `<home>/outputs/<session>/<callId>.txt`
  * (dir 0700, file 0600, `wx`: never overwrites — a repeated call id gets a
- * numeric suffix unless the bytes are identical). Returns where it went, or
- * undefined if the write failed (recorded as an error entry).
- * @returns {{ path: string, bytes: number, sha256: string } | undefined}
+ * numeric suffix unless the bytes are identical; symlinks refused). Output over
+ * `maxBytes` keeps its tail (`truncated`); a session over `sessionMaxBytes`
+ * saves nothing more (ledgered). Returns where it went, or undefined if
+ * nothing was written (every cause is ledgered).
+ * @returns {{ path: string, bytes: number, sha256: string, truncated?: boolean, originalBytes?: number } | undefined}
  */
-function saveFullOutput(session, callId, text) {
+export function saveFullOutput(session, callId, text, { maxBytes = OUTPUT_MAX_BYTES, sessionMaxBytes = OUTPUT_SESSION_MAX_BYTES } = {}) {
   try {
     const root = outputsRoot()
     const dir = join(root, segment(session?.id))
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    ensureDir(dir)
     const now = Date.now()
     if (now - lastFullOutputReap >= FULL_OUTPUT_REAP_THROTTLE_MS) {
       lastFullOutputReap = now
-      const removed = reapOutputTree(root, { now }) + reapFullOutputDir(join(tmpdir(), 'cognitex-output'), { now })
+      const removed = reapOutputTree(root, { now }) + reapFullOutputDir(join(cognitexHome(), 'ledger'), { now }) + reapFullOutputDir(join(tmpdir(), 'cognitex-output'), { now })
       if (removed > 0) record(null, 'reap', { reason: 'old-bash-outputs', removed })
     }
-    const digest = sha256(text)
+    let body = text
+    const originalBytes = Buffer.byteLength(text)
+    const truncated = originalBytes > maxBytes
+    if (truncated) body = `[cognitex: output truncated, last ${maxBytes} of ${originalBytes} bytes kept]\n` + Buffer.from(text).subarray(-maxBytes).toString('utf8')
+    const size = Buffer.byteLength(body)
+    if (dirBytes(dir) + size > sessionMaxBytes) {
+      record(session, 'bash-cap', { reason: 'full-output-session-quota', callId, bytes: size, sessionMaxBytes })
+      return undefined
+    }
+    const digest = sha256(body)
     for (let n = 0; n < 100; n += 1) {
       const file = join(dir, `${segment(callId)}${n === 0 ? '' : `-${n}`}.txt`)
+      const result = { path: file, bytes: size, sha256: digest, ...(truncated ? { truncated, originalBytes } : {}) }
       try {
-        writeFileSync(file, text, { flag: 'wx', mode: 0o600 })
-        return { path: file, bytes: Buffer.byteLength(text), sha256: digest }
+        writeFileSync(file, body, { flag: 'wx', mode: 0o600 })
+        return result
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error // ledger-exempt: rethrown to the outer catch, which records it
-        if (sha256(readFileSync(file, 'utf8')) === digest) return { path: file, bytes: Buffer.byteLength(text), sha256: digest }
+        assertOwnedPlain(file)
+        if (sha256(readFileSync(file, 'utf8')) === digest) return result
       }
     }
     throw new Error('too many saved outputs share one call id')
