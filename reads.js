@@ -113,7 +113,10 @@ export const DEFAULT_READ_TOOLS = ['read']
 // stale by either is detected by supersededReads. `apply_patch` cannot be
 // tracked (its args are a single `input` patch text, no file_path) — profiles
 // that use it should add their own writeTools entry if they care.
-export const DEFAULT_WRITE_TOOLS = ['write', 'edit']
+// One list shared with loop-guard.js: a successful call to any of these means
+// the world changed. (apply_patch has no file_path, so supersededReads skips it.)
+export const MUTATING_TOOLS = ['write', 'edit', 'multi_edit', 'apply_patch', 'notebook_edit']
+export const DEFAULT_WRITE_TOOLS = MUTATING_TOOLS
 
 /** Whether a call name is one of the file-read tools (case-insensitive). */
 export function isReadToolName(name, readTools = DEFAULT_READ_TOOLS) {
@@ -243,3 +246,4 @@ export function capBashText(text, maxChars, fullPath, options = {}) {
   // Use errors-only only when it is actually smaller; otherwise head-tail.
   return errors !== undefined && errors.length < headTail.length ? errors : headTail
 }
+

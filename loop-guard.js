@@ -35,6 +35,8 @@
  */
 
 import { record, errData } from './ledger.js'
+import { MUTATING_TOOLS } from './reads.js'
+import { maskedRecallIdForCall } from './mask.js'
 
 /**
  * Tools whose success means the world changed: they clear the loop state.
@@ -45,7 +47,21 @@ import { record, errData } from './ledger.js'
  * a successful bash that changes the world clears the dead-end flags via
  * reportResult()'s soft clear (W11).
  */
-const MUTATING = /^(write|edit|multi_edit|apply_patch|notebook_edit)$/
+const MUTATING = new Set(MUTATING_TOOLS)
+
+// Obviously world-changing shell commands (conservative: a false positive only
+// resets the loop state). Reads, test runs, `2>&1` and `> /dev/null` are not.
+const BASH_MUTATING = [
+  /\bsed\s+(?:-\S*\bi|-i|--in-place)/, /\bpatch\b/, /\bgit\s+(?:apply|checkout|restore|stash|reset|clean|commit|merge|rebase|pull|cherry-pick|mv|rm|am)\b/,
+  /\btee\b/, /(?:^|[\s\w"'])>>?\s*[^\s&>]/, /(?:^|[;&|(\s])(?:mv|cp|rm|mkdir|touch|ln|chmod|chown|truncate)\s/,
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add|remove|uninstall|ci|update|upgrade)\b/, /\bpip3?\s+(?:install|uninstall)\b/, /\b(?:apt|apt-get|brew|cargo)\s+(?:install|remove|add)\b/,
+]
+export function isMutatingBash(command) {
+  if (typeof command !== 'string') return false
+  const c = command.replace(/\d*>&\d+/g, '').replace(/&?>\s*\/dev\/null/g, '')
+  return BASH_MUTATING.some(re => re.test(c))
+}
+const isMutatingCall = (name, args) => MUTATING.has(name) || (name === 'bash' && isMutatingBash(args?.command))
 
 const DEFAULTS = {
   window: 15,          // how many recent calls to remember
@@ -65,8 +81,11 @@ const DEFAULTS = {
 /** Collapse the trivial string drift that defeats exact matching. */
 export function normalizeValue(value) {
   if (typeof value === 'string') {
+    // Whitespace inside quoted strings is data (`grep 'a  b'` != `grep 'a b'`).
     return value
-      .replace(/\s+/g, ' ')      // collapse runs of whitespace/newlines
+      .split(/("(?:[^"\\]|\\.)*"|'[^']*')/)
+      .map((part, i) => (i % 2 ? part : part.replace(/\s+/g, ' ')))
+      .join('')
       .replace(/^\.\//, '')       // leading ./ is the same path
       .replace(/[;\s]*(&&|\|\||;|\|)?\s*$/, '') // trailing ; && || | and spaces
       .trim()
@@ -113,7 +132,7 @@ export function createLoopGuard(opts = {}) {
   const cfg = { ...DEFAULTS, ...opts }
   const ignored = new Set(cfg.ignoreTools ?? [])
   const isIgnored = name => ignored.has(name)
-  /** @type {{ raw: string, near: string }[]} oldest-first; every observed call, denied included */
+  /** @type {{ raw: string, near: string, name: string, callId?: string }[]} oldest-first; every observed call, denied included */
   let recent = []
   /** normalized key -> consecutive failure count */
   const failures = new Map()
@@ -127,9 +146,9 @@ export function createLoopGuard(opts = {}) {
      * recorded (denied ones included) so strikes stay monotonic while the
      * loop is hot and cool off naturally when the window slides past it.
      */
-    observe(name, args) {
+    observe(name, args, callId, maskedLookup) {
       if (isIgnored(name)) return { action: 'allow', detector: null }
-      if (MUTATING.test(name)) { this.reset(); return { action: 'allow', detector: null } }
+      if (isMutatingCall(name, args)) { this.reset(); return { action: 'allow', detector: null } }
       const raw = rawKey(name, args)
       const near = nearKey(name, args)
 
@@ -137,15 +156,15 @@ export function createLoopGuard(opts = {}) {
       // reset — a rejected call produces no result, so only a different call
       // or a fresh user message can free the model.
       if (dead.has(near)) {
-        return { action: 'deny', reason: deadReason(name, dead.get(near)), detector: 'error-blind' }
+        return { action: 'deny', reason: deadReason(name, dead.get(near)), detector: 'error-blind', strikes: dead.get(near) }
       }
       const failCount = failures.get(near) ?? 0
       if (failCount >= cfg.errorRepeats) {
         dead.set(near, failCount)
-        return { action: 'deny', reason: deadReason(name, failCount), detector: 'error-blind' }
+        return { action: 'deny', reason: deadReason(name, failCount), detector: 'error-blind', strikes: failCount }
       }
 
-      recent.push({ raw, near })
+      recent.push({ raw, near, name, callId })
       if (recent.length > cfg.window) recent.shift()
 
       const exactCount = recent.filter(r => r.raw === raw).length
@@ -155,16 +174,25 @@ export function createLoopGuard(opts = {}) {
       const altLen = alternatingTailLen(recent.map(r => r.near))
 
       if (strikes >= cfg.denyOn) {
-        return { action: 'deny', reason: denyReason(name, detector, altLen, cfg.alternationMin), detector }
+        // Earlier identical calls: was their output hidden by the mask? Then
+        // "already in your context" is false — point at recall_output instead.
+        let maskedId
+        if (maskedLookup) {
+          for (const r of recent) {
+            if (r.near !== near || r.callId === undefined || r.callId === callId) continue
+            try { maskedId ??= maskedLookup(r.callId) } catch (error) { record(null, 'error', errData('loop-guard maskedLookup', error, { tool: name })) }
+          }
+        }
+        return { action: 'deny', reason: denyReason(name, detector, altLen, cfg.alternationMin, maskedId), detector, strikes }
       }
       // Alternation is its own warn rung (shape-based, not strike-based) and
       // never denies — see header. Checked before the generic strike warn so a
       // clear A-B run gets the more specific "you are going in circles" note.
       if (altLen >= cfg.alternationMin) {
-        return { action: 'warn', reason: alternationReason(name, altLen), detector: 'alternation' }
+        return { action: 'warn', reason: alternationReason(name, altLen), detector: 'alternation', strikes }
       }
       if (strikes >= cfg.warnOn) {
-        return { action: 'warn', reason: warnReason(name, detector, strikes), detector }
+        return { action: 'warn', reason: warnReason(name, detector, strikes), detector, strikes }
       }
       return { action: 'allow', detector: null }
     },
@@ -177,6 +205,12 @@ export function createLoopGuard(opts = {}) {
       if (isIgnored(name)) return
       const near = nearKey(name, args)
       failures.set(near, isError ? (failures.get(near) ?? 0) + 1 : 0)
+      if (!isError && name === 'bash') {
+        // A successful bash call that differs from the repeated one means the
+        // work moved on (build, fix, ...): drop the other bash keys' strike
+        // history. ponytail: also blunts A-B bash alternation warns.
+        recent = recent.filter(r => r.name !== 'bash' || r.near === near)
+      }
       if (!isError) {
         // W11 soft clear (REVIEW-2026-12-16): a SUCCESSFUL call to this tool
         // means the world changed (e.g. `mkdir` fixed the path the dead
@@ -210,15 +244,18 @@ export function createLoopGuard(opts = {}) {
   }
 }
 
-function denyReason(name, detector, altLen = 0, alternationMin = 6) {
+function denyReason(name, detector, altLen = 0, alternationMin = 6, maskedId) {
   const what = detector === 'near' ? 'near-identical' : detector === 'exact' ? 'identical' : 'repeated'
   // Mention the alternation whenever the run is long enough to have tripped
   // the alternation detector, not only at 6+ — a 4-5 long A-B-A-B that hits
   // the strike deny is exactly when the model needs the "you are cycling"
   // steer (BUGS.md 2026-12-10 nit).
   const alt = altLen >= alternationMin ? ` Your last ${altLen} calls have also been cycling between two actions.` : ''
-  return `cognitex loop-guard: this ${what} ${name} call has already run several times this turn — its output is `
-    + 'already in your context above. NOT executed. Use that output, or take a DIFFERENT action. If you '
+  const where = maskedId !== undefined
+    ? `its earlier output is hidden (call recall_output with id "${maskedId}" to read it)`
+    : 'its output is already in your context above'
+  return `cognitex loop-guard: this ${what} ${name} call has already run several times this turn — ${where}. `
+    + 'NOT executed. Use that output, or take a DIFFERENT action. If you '
     + 'truly need fresh output (e.g. polling a log), change the command materially (different flags, a '
     + `different file, a \`date;\` prefix).${alt}`
 }
@@ -266,11 +303,17 @@ export function createGuardRegistry() {
       if (!g) guards.set(agent, g = createLoopGuard(opts))
       return g
     },
-    setPendingWarn(agent, reason) { pendingWarn.set(agent, reason) },
-    /** The pending warn reason for `agent`, cleared once read. */
-    takePendingWarn(agent) {
-      const reason = pendingWarn.get(agent)
-      if (reason !== undefined) pendingWarn.delete(agent)
+    // Keyed by callId so parallel calls of one agent each keep their own warn.
+    setPendingWarn(agent, callId, reason) {
+      let m = pendingWarn.get(agent)
+      if (!m) pendingWarn.set(agent, m = new Map())
+      m.set(callId, reason)
+    },
+    /** The pending warn for this call, cleared once read. */
+    takePendingWarn(agent, callId) {
+      const m = pendingWarn.get(agent)
+      const reason = m?.get(callId)
+      m?.delete(callId)
       return reason
     },
   }
@@ -292,12 +335,13 @@ export function apply(ctx, config = {}, registry = createGuardRegistry()) {
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.agent) {
       try {
-        const { action, reason } = guardFor(exec.agent).observe(exec.name, exec.arguments)
+        const { action, reason, detector, strikes } = guardFor(exec.agent).observe(exec.name, exec.arguments, exec.callId, callId => maskedRecallIdForCall(exec.agent.session, callId))
         if (action === 'deny') {
-          record(exec.agent.session, 'loop-guard', { reason: 'deny', callId: exec.callId, tool: exec.name, text: reason })
+          registry.takePendingWarn(exec.agent, exec.callId)
+          record(exec.agent.session, 'loop-guard', { reason: 'deny', callId: exec.callId, tool: exec.name, detector, strikes, text: reason })
           return { kind: 'deny', reason }
         }
-        if (action === 'warn') registry.setPendingWarn(exec.agent, reason)
+        if (action === 'warn') registry.setPendingWarn(exec.agent, exec.callId, { reason, detector, strikes })
       } catch (error) {
         record(exec.agent?.session, 'error', errData('loop-guard pre-execute', error, { tool: exec.name }))
       }
@@ -312,13 +356,15 @@ export function apply(ctx, config = {}, registry = createGuardRegistry()) {
     if (!exec.agent) return decision
     try {
       guardFor(exec.agent).reportResult(exec.name, exec.arguments, result?.isError === true)
-      const warn = registry.takePendingWarn(exec.agent)
-      if (warn !== undefined) {
+      const pending = registry.takePendingWarn(exec.agent, exec.callId)
+      if (pending !== undefined) {
+        const warn = pending.reason
         const content = decision?.content ?? result?.content
         if (Array.isArray(content) && decision?.kind !== 'deny') {
-          record(exec.agent.session, 'loop-guard', { reason: 'warn', callId: exec.callId, tool: exec.name, text: warn })
+          record(exec.agent.session, 'loop-guard', { reason: 'warn', callId: exec.callId, tool: exec.name, detector: pending.detector, strikes: pending.strikes, text: warn })
           return { ...decision, content: [...content, { type: 'text', text: warn }] }
         }
+        record(exec.agent.session, 'loop-guard', { reason: 'warn-dropped', callId: exec.callId, tool: exec.name, detector: pending.detector, strikes: pending.strikes, text: warn })
       }
     } catch (error) {
       record(exec.agent?.session, 'error', errData('loop-guard post-execute', error, { tool: exec.name }))
