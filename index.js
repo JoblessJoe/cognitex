@@ -953,6 +953,8 @@ function body(ctx, config) {
           text: { type: 'string', required: true },
           seq: { type: 'integer' },
           truncated: { type: 'boolean' },
+          total: { type: 'integer' },
+          offset: { type: 'integer' },
         },
       },
       render: (_args, value) => [{ type: 'text', text: value.text }],

@@ -98,8 +98,13 @@ export function normalizeValue(value) {
 }
 
 const canon = v => JSON.stringify(v)
-const rawKey = (name, args) => `${name}\u0000${canon(sortKeys(args))}`
-const nearKey = (name, args) => `${name}\u0000${canon(normalizeValue(args))}`
+// `description` is free text the model rewrites on every bash call; it must not make identical commands look different.
+const keyArgs = (name, args) => {
+  if (name === 'bash' && args && typeof args === 'object' && 'description' in args) { const { description: _d, ...rest } = args; return rest }
+  return args
+}
+const rawKey = (name, args) => `${name}\u0000${canon(sortKeys(keyArgs(name, args)))}`
+const nearKey = (name, args) => `${name}\u0000${canon(normalizeValue(keyArgs(name, args)))}`
 
 function sortKeys(v) {
   if (Array.isArray(v)) return v.map(sortKeys)

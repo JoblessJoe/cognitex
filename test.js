@@ -2750,3 +2750,14 @@ console.log('anchor research-gap tests ok')
   console.log('workstream F ok')
 }
 
+
+// live-test fixes: recall schema declares total/offset; bash description ignored by loop guard
+{
+  const { createLoopGuard } = await import('./loop-guard.js')
+  const g = createLoopGuard()
+  const r = [1, 2, 3].map(i => g.observe('bash', { command: 'cat status.txt', description: `poll ${i}` }).action)
+  assert.deepEqual(r, ['allow', 'warn', 'deny'], 'bash description must not defeat loop detection')
+  const src = (await import('node:fs')).readFileSync(new URL('./index.js', import.meta.url), 'utf8')
+  assert.ok(/truncated: \{ type: 'boolean' \},\s+total: \{ type: 'integer' \},\s+offset: \{ type: 'integer' \}/.test(src), 'recall_output schema declares total and offset')
+  console.log('live-test fixes ok')
+}
