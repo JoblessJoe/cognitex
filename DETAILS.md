@@ -411,6 +411,16 @@ MIT
 
 > **中文简介** · DeepSeek Harness (dsh) 插件：让模型自己决定**何时**压缩上下文，而不是在任务中途被固定的 token 阈值打断。提供 `compact_now`（在安全时机压缩，回合中途也可用）和 `context_status`（对照会话实际的上下文窗口显示真实 token 用量）；某个待办事项完成且上下文已用过半时，也会自动压缩。无需配置，不改动 dsh 核心。<br>安装：`npx @deepseek-ai/dsh plugin --profile web add cognitex`（web 配置实时加载，无需重启）
 
+## Changelog
+
+### 0.7.0
+- **Intervention ledger:** every mask, cap, hint, deny, anchor write, compaction (with cause), engine tune and skipped or failed action is recorded; no `catch` is silent. Full capped bash output is kept per session with a sha256 in the ledger (see "Intervention ledger").
+- **Anchor follows the user:** `anchor.goalReset` (default `auto`) re-captures the Goal on a redirecting message and keeps old goals under Previous goals; injections carry only the verbatim Goal; anchor files are 0600.
+- **Loop guard:** no false deny after file-changing `bash` commands; warnings are tied to their own call; masked output is named by recall id; `bash` `description` no longer hides identical commands.
+- **Masking and recall:** a fake marker in tool output can no longer pose as a hidden result; `recall_output` pages with `offset`/`limit` and is capped by room left in the window; the adaptive policy ignores results too young to judge.
+- **Compaction:** cooldown and minimum gain (`compactionCooldown`), a failed compaction backs off, masking or core pruning is never mistaken for a compaction, ghost "busy" chats expire, counters merge across processes.
+- **Safe files and upgrades:** state files 0600/0700 with no symlink following, size caps on saved output, validated `bashCapPatterns`, a tested dsh version range (`>=0.2.0-rc.2 <0.3.0`) that disables history rewrites outside it.
+
 ## Intervention ledger (nothing is silent)
 
 Every change the plugin makes, skips or fails at leaves one `cognitex/intervention` record:

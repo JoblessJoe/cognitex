@@ -55,7 +55,12 @@ All keys are optional; `false` disables a feature.
       warnOn: 2               # strikes before the steer-note warn
       denyOn: 3               # strikes before the call is blocked
       errorRepeats: 3         # consecutive failures before the call is blocked
+    compactionCooldown:       # false = off; skip a compaction too soon after the last one
+      steps: 6                # minimum steps between compactions (95%+ usage always compacts)
+      minGain: 0.10           # a compaction that freed less than this share of the window backs off longer
 ```
+
+Every action the plugin takes, skips or fails is written to a ledger (`~/.dsh/cognitex/ledger/`), see DETAILS.md. `recall_output` takes `offset` and `limit` to page long outputs.
 
 Live settings edits take effect without a restart.
 
