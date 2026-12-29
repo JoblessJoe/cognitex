@@ -43,3 +43,43 @@ export function finishedStep(before, after) {
 export function overSafePointRatio(usage, ratio) {
   return usage.available && usage.percentUsed !== undefined && usage.percentUsed >= ratio * 100
 }
+
+/** Above this usage fraction a compaction is never skipped (cooldown / low-gain do not apply). */
+export const ABSOLUTE_BACKSTOP_RATIO = 0.95
+/** Defaults: steps between two compactions of one session, and the least a compaction must free (share of window). */
+export const COMPACTION_COOLDOWN_DEFAULTS = { steps: 6, minGain: 0.10 }
+const GATE_MAX_SESSIONS = 512
+
+/**
+ * Per-session compaction thrash guard. Counts the pre-steps it sees itself
+ * (core's `step` may restart each turn), remembers when the last compaction
+ * happened and how much it freed.
+ * @returns {{ tick(id: string): number, check(id: string, percentUsed: number, cfg?: { steps?: number, minGain?: number }): { skip: false } | { skip: true, reason: 'cooldown' | 'low-gain', sinceLast: number, lastGain: number }, done(id: string, gain: number): void }}
+ */
+export function createCompactionGate() {
+  const state = new Map() // id -> { n, last?: { at, gain } }; delete+set keeps it LRU
+  const touch = id => {
+    const s = state.get(id) ?? { n: 0 }
+    state.delete(id)
+    state.set(id, s)
+    if (state.size > GATE_MAX_SESSIONS) state.delete(state.keys().next().value)
+    return s
+  }
+  return {
+    tick: id => ++touch(id).n,
+    check(id, percentUsed, cfg = {}) {
+      const { steps, minGain } = { ...COMPACTION_COOLDOWN_DEFAULTS, ...cfg }
+      const { n, last } = touch(id)
+      if (!last || percentUsed >= ABSOLUTE_BACKSTOP_RATIO * 100) return { skip: false }
+      const sinceLast = n - last.at
+      if (sinceLast < steps) return { skip: true, reason: 'cooldown', sinceLast, lastGain: last.gain }
+      // ponytail: low-gain holds off for 4x the cooldown, not forever; the caller is still over its ratio here.
+      if (last.gain < minGain && sinceLast < steps * 4) return { skip: true, reason: 'low-gain', sinceLast, lastGain: last.gain }
+      return { skip: false }
+    },
+    done(id, gain) {
+      const s = touch(id)
+      s.last = { at: s.n, gain }
+    },
+  }
+}

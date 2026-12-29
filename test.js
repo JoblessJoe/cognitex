@@ -1937,10 +1937,12 @@ console.log('anchor research-gap tests ok')
   assert.deepEqual(loadRecallLogSnapshot(path), entries, 'round-trip')
   // 2026-12-27 review: the session binding survives the round-trip; a binding
   // of the wrong type is dropped (legacy rows stay unbound and keep counting).
+  rmSync(path) // saves merge with the file now; start from a clean one
   assert.equal(saveRecallLogSnapshot([{ seq: 8, name: 'read', count: 0, masked: true, session: 42 }], path), true)
   assert.deepEqual(loadRecallLogSnapshot(path)[0].session, undefined, 'non-string session binding dropped')
   assert.deepEqual(readdirSync(dir).filter(f => f.includes('.tmp-')), [], 'no tmp left behind')
   // Entries without a name are skipped on save (policy needs the class).
+  rmSync(path)
   assert.equal(saveRecallLogSnapshot([{ seq: 1, count: 0 }], path), true)
   assert.deepEqual(loadRecallLogSnapshot(path), [], 'nameless entries dropped')
   writeFileSync(path, '{not json')
@@ -2551,4 +2553,97 @@ console.log('anchor research-gap tests ok')
   const s2 = makeLiveSession([call('a', 'read', 'src/a.js'), res('a', lines(40)), call('b', 'read', './src//a.js'), res('b', lines(40))])
   assert.equal(sup(s2, { minChars: 100, isMasked }).length, 1, 'no cwd: ./ and // normalised')
   console.log('D: path normalisation ok')
+// ---- Workstream E: compaction cooldown, ghost busy, LRU, merge-on-save, terse restore ----
+{
+  const { createCompactionGate, ABSOLUTE_BACKSTOP_RATIO } = await import('./safe-point.js')
+  // 32k window, big fixed prompt: usage stays over the ratio after every compaction (frees ~5%).
+  // Driven like the pre-step: tick every step; compact when over ratio and the gate allows.
+  const gate = createCompactionGate()
+  let compactions = 0
+  const skips = []
+  for (let step = 1; step <= 30; step++) {
+    gate.tick('s32k')
+    const percent = 80 // always over the 65% ratio, below the 95% backstop
+    const g = gate.check('s32k', percent)
+    if (g.skip) { skips.push(g.reason); continue }
+    compactions++
+    gate.done('s32k', 0.05)
+  }
+  assert.ok(compactions <= Math.ceil(30 / 6), `at most one compaction per 6 steps, got ${compactions}`)
+  assert.ok(skips.includes('cooldown') && skips.includes('low-gain'), 'skips carry a reason')
+  // hard backstop is never skipped
+  gate.done('s32k', 0.01); gate.tick('s32k')
+  assert.equal(gate.check('s32k', ABSOLUTE_BACKSTOP_RATIO * 100).skip, false)
+  // good gain: only the cooldown applies
+  const g2 = createCompactionGate()
+  g2.tick('a'); g2.done('a', 0.4)
+  assert.equal(g2.check('a', 80).reason, 'cooldown')
+  for (let i = 0; i < 6; i++) g2.tick('a')
+  assert.equal(g2.check('a', 80).skip, false, 'cooldown over + good gain -> allowed')
+  console.log('E cooldown ok')
+}
+{
+  const { expireBusy, CHAT_BUSY_TTL_MS } = await import('./shared-pool.js')
+  const chats = new Map([['ghost', { busy: true, at: 0 }], ['live', { busy: true, at: 1_000_000 + CHAT_BUSY_TTL_MS - 1000 }], ['idle', { busy: false, at: 0 }]])
+  const expired = []
+  expireBusy(chats, 1_000_000 + CHAT_BUSY_TTL_MS, undefined, id => expired.push(id))
+  assert.deepEqual(expired, ['ghost'])
+  assert.equal(chats.get('ghost').busy, false)
+  assert.equal(chats.get('live').busy, true, 'recent chat stays busy')
+  console.log('E ghost busy ok')
+}
+{
+  const dir = mkdtempSync(join(tmpdir(), 'cognitex-lru-'))
+  const path = join(dir, 'compactions.json')
+  // LRU: the touched-most-recently id survives eviction past the cap (512).
+  noteCompaction('lru-hot', { path })
+  for (let i = 0; i < 520; i++) { noteCompaction(`lru-fill-${i}`, { path }); noteCompaction('lru-hot', { path }) }
+  assert.ok(compactionCountOf('lru-hot') >= 521, 'hot id kept through eviction')
+  assert.equal(compactionCountOf('lru-fill-0'), 0, 'cold id evicted')
+  // two writers: another process's other-session count survives our save; larger count wins.
+  const p2 = join(dir, 'two.json')
+  writeFileSync(p2, JSON.stringify({ version: 1, counts: { 'other-proc': 7, 'shared-id': 9 } }))
+  const { saveCompactionCounts } = await import('./index.js')
+  assert.equal(saveCompactionCounts(new Map([['mine', 2], ['shared-id', 3]]), p2), true)
+  const merged = loadCompactionCounts(p2)
+  assert.equal(merged.get('other-proc'), 7, "other writer's session kept")
+  assert.equal(merged.get('mine'), 2)
+  assert.equal(merged.get('shared-id'), 9, 'max wins')
+  assert.deepEqual(readdirSync(dir).filter(f => f.includes('.tmp-')), [])
+  // recall log: other writer's rows kept, counts max'd
+  const { saveRecallLogSnapshot, loadRecallLogSnapshot } = await import('./adaptive.js')
+  const p3 = join(dir, 'recall.json')
+  saveRecallLogSnapshot([{ seq: 1, name: 'bash', count: 4, masked: true }, { seq: 2, name: 'read', count: 0, masked: true }], p3)
+  saveRecallLogSnapshot([{ seq: 1, name: 'bash', count: 1, masked: true }, { seq: 3, name: 'read', count: 0, masked: true }], p3)
+  const rows = loadRecallLogSnapshot(p3)
+  assert.deepEqual(rows.map(r => r.seq).sort(), [1, 2, 3])
+  assert.equal(rows.find(r => r.seq === 1).count, 4)
+  console.log('E LRU + merge ok')
+}
+{
+  const { installTerseSummarizer: inst, uninstallTerseSummarizer: uninst, TERSE_COMPACTION_INSTRUCTION: T, terseCanaryState: cs } = await import('./terse-summary.js')
+  assert.ok(!T.startsWith('- '), 'no stray leading bullet')
+  assert.match(T, /language of the conversation/)
+  assert.doesNotMatch(T, /concise English/)
+  const llm = { stream: o => o }
+  const orig = llm.stream
+  const ctx = { get: () => llm }
+  assert.equal(inst(ctx), true)
+  assert.notEqual(llm.stream, orig)
+  assert.equal(uninst(ctx), true)
+  assert.equal(llm.stream, orig, 'original restored')
+  assert.equal(inst(ctx), true, 'reinstall works after uninstall')
+  uninst(ctx)
+  // foreign wrapper on top: leave it
+  inst(ctx); const mine = llm.stream; llm.stream = o => mine(o); const foreign = llm.stream
+  assert.equal(uninst(ctx), false); assert.equal(llm.stream, foreign)
+  // unmatched counts only the summarizer shape (final user message)
+  const l2 = { stream: o => o }
+  inst({ get: () => l2 })
+  const before = { ...cs() }
+  l2.stream({ purpose: 'compaction', messages: [{ role: 'assistant', content: 'x' }] })
+  assert.equal(cs().compactionRequests, before.compactionRequests, 'non-summarizer shape not counted')
+  l2.stream({ purpose: 'compaction', messages: [{ role: 'user', content: 'something else' }] })
+  assert.equal(cs().unmatched, before.unmatched + 1)
+  console.log('E terse install/uninstall ok')
 }
