@@ -15,7 +15,7 @@
  * @module dsh-compact-now
  */
 
-import { existsSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join, dirname, isAbsolute, relative, resolve } from 'node:path'
@@ -1734,7 +1734,9 @@ function body(ctx, config) {
       if (file === null) return null
       const usage = usageOf(ctx, agent.session)
       const percent = usage?.percentUsed
-      const dropped = st.lastPercent !== undefined && typeof percent === 'number' && st.lastPercent - percent > 15
+      // Structural signal only (compaction/end via session/event sets compactedFlag). A usage drop alone is NOT a
+      // compaction: masking, curate and core compaction/prune all lower usage without a summary.
+      const dropped = false
       if (typeof percent === 'number') st.lastPercent = percent
       const compacted = st.compactedFlag || dropped
       st.compactedFlag = false
@@ -2572,7 +2574,7 @@ export function reapOutputTree(root, { maxAgeMs = OUTPUTS_MAX_AGE_MS, now = Date
     const dir = join(root, dirent.name)
     removed += reapFullOutputDir(dir, { maxAgeMs, now })
     try {
-      if (readdirSync(dir).length === 0) rmSync(dir, { recursive: false })
+      if (readdirSync(dir).length === 0) rmdirSync(dir)
     } catch (error) {
       record(null, 'error', errData('reapOutputTree rmdir', error, { dir }))
     }

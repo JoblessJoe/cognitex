@@ -2779,3 +2779,11 @@ console.log('anchor research-gap tests ok')
   idx.absorbUsageDrop({}, 40) // unknown agent: no throw
   console.log('live-test fixes 2 ok')
 }
+
+// live-test fixes 3: no usage-drop heuristic for compaction; output dir reaper uses rmdirSync
+{
+  const src = (await import('node:fs')).readFileSync(new URL('./index.js', import.meta.url), 'utf8')
+  assert.ok(!/st\.lastPercent - percent > 15/.test(src), 'usage drop alone must not count as a compaction')
+  assert.ok(!/rmSync\(dir, \{ recursive: false \}\)/.test(src), 'empty dir removal uses rmdirSync')
+  console.log('live-test fixes 3 ok')
+}
