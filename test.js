@@ -2405,4 +2405,80 @@ console.log('anchor research-gap tests ok')
   const past = new Date(Date.now() - 3 * 86_400_000); utimesSync(old, past, past)
   assert.equal(reapAnchorFiles(dir, { maxAgeMs: 2 * 86_400_000 }), 1, 'retain window honoured')
   console.log('workstream B anchor ok')
+// loop-guard fixes (workstream C): bash classification, per-call warns, quoted
+// whitespace, masked-output deny text, shared mutating-tool list.
+{
+  const { createLoopGuard, normalizeValue, createGuardRegistry, apply } = await import('./loop-guard.js')
+  const { MUTATING_TOOLS, DEFAULT_WRITE_TOOLS: wt } = await import('./reads.js')
+  const bash = command => ({ command })
+
+  // B1: sed -i then npm test x3 must not deny.
+  {
+    const g = createLoopGuard()
+    g.observe('bash', bash('npm test')); g.observe('bash', bash('npm test'))
+    const r = [g.observe('bash', bash("sed -i 's/a/b/' src/x.js")), ...[1, 2, 3].map(() => g.observe('bash', bash('npm test')))]
+    assert.deepEqual(r.map(x => x.action), ['allow', 'allow', 'warn', 'deny'], 'sed -i resets: fresh ladder after the edit')
+    const g2 = createLoopGuard()
+    for (const c of ['npm test', 'npm test']) g2.observe('bash', bash(c))
+    g2.observe('bash', bash('sed -i s/a/b/ x'))
+    assert.equal(g2.observe('bash', bash('npm test')).action, 'allow')
+    for (const c of ['patch -p1 < x.diff', 'git checkout -- f', 'git apply p', 'echo hi > f.txt', 'cat a | tee b', 'mv a b', 'rm -f a', 'npm install left-pad']) {
+      const g3 = createLoopGuard(); g3.observe('bash', bash('npm test')); g3.observe('bash', bash('npm test'))
+      g3.observe('bash', bash(c))
+      assert.equal(g3.observe('bash', bash('npm test')).action, 'allow', `${c} counts as mutating`)
+    }
+    // Not mutating: reads, 2>&1, /dev/null, test runs: true identical polls still deny.
+    for (const c of ['npm test 2>&1', 'git status > /dev/null', 'grep -r foo .', 'git diff']) {
+      const g4 = createLoopGuard()
+      assert.deepEqual([c, c, c].map(x => g4.observe('bash', bash(x)).action), ['allow', 'warn', 'deny'], `${c} is a poll`)
+    }
+    // A successful different bash call clears the repeated key's strikes.
+    const g5 = createLoopGuard()
+    g5.observe('bash', bash('npm test')); g5.observe('bash', bash('npm test'))
+    g5.observe('bash', bash('make build')); g5.reportResult('bash', bash('make build'), false)
+    assert.equal(g5.observe('bash', bash('npm test')).action, 'allow', 'successful different bash resets history')
+  }
+
+  // B14: whitespace inside quotes is significant.
+  assert.notDeepEqual(normalizeValue("grep 'a  b' f"), normalizeValue("grep 'a b' f"))
+  assert.equal(normalizeValue('echo   "x   y"   z;'), 'echo "x   y" z')
+  assert.equal(normalizeValue('git  status;'), 'git status')
+
+  // B15: one shared list.
+  assert.deepEqual(wt, MUTATING_TOOLS)
+  for (const t of ['multi_edit', 'notebook_edit', 'apply_patch']) assert.ok(MUTATING_TOOLS.includes(t))
+
+  // Masked-output deny text + detector/strikes in ledger.
+  {
+    const g = createLoopGuard()
+    const look = callId => (callId === 'c1' ? '42' : undefined)
+    g.observe('grep', { q: 'x' }, 'c1', look); g.observe('grep', { q: 'x' }, 'c2', look)
+    const d = g.observe('grep', { q: 'x' }, 'c3', look)
+    assert.equal(d.action, 'deny'); assert.equal(d.strikes, 3)
+    assert.ok(d.reason.includes('recall_output with id "42"') && !d.reason.includes('already in your context'), d.reason)
+    const plain = createLoopGuard()
+    plain.observe('grep', { q: 'x' }); plain.observe('grep', { q: 'x' })
+    assert.ok(plain.observe('grep', { q: 'x' }).reason.includes('already in your context'))
+  }
+
+  // B6: parallel calls each get their own warning; denied call clears its pending warn.
+  {
+    const handlers = {}
+    const ctx = { on: (ev, fn) => { (handlers[ev] ??= []).push(fn) } }
+    const registry = createGuardRegistry()
+    apply(ctx, { warnOn: 2, denyOn: 3 }, registry)
+    const agent = { session: { id: 'par' } }
+    const ex = (name, args, callId) => ({ agent, name, arguments: args, callId })
+    const pre = e => handlers['tools/pre-execute'][0](e, async () => ({ kind: 'accept' }))
+    const post = e => handlers['tools/post-execute'][0](e, { content: [{ type: 'text', text: 'o' }] }, async () => ({ kind: 'accept', content: [{ type: 'text', text: 'o' }] }))
+    await pre(ex('grep', { q: 'a' }, 'a1')); await pre(ex('grep', { q: 'b' }, 'b1'))
+    await pre(ex('grep', { q: 'a' }, 'a2')) // warn for a2
+    await pre(ex('grep', { q: 'b' }, 'b2')) // warn for b2
+    const pa = await post(ex('grep', { q: 'a' }, 'a2')); const pb = await post(ex('grep', { q: 'b' }, 'b2'))
+    assert.ok(pa.content.at(-1).text.includes('2'), 'a2 has its own warn')
+    assert.ok(pb.content.at(-1).text.startsWith('cognitex loop-guard note:'), 'b2 has its own warn')
+    const none = await post(ex('grep', { q: 'zzz' }, 'z1'))
+    assert.equal(none.content.length, 1, 'no warn leaks onto an unrelated call')
+  }
+  console.log('loop-guard workstream C ok')
 }

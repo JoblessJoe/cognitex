@@ -427,3 +427,35 @@ export function biggestVisible(session, { n = 3, minChars, neverMask }) {
     // ponytail: chars/4 estimate; swap for the token meter if it drifts.
     .map(c => ({ id: String(c.seq), name: c.name, tokens: Math.round(c.chars / 4) }))
 }
+
+/**
+ * The recall id of the masked result for tool call `callId`, or undefined when
+ * that call's output is still visible (or unknown). Walks each surface
+ * result's `sourceEventSeqs` chain back to the original, like recall does.
+ * @param {any} session - `{ surface: { nodes }, eventAt(seq), deriveEventMessage(event) }`.
+ */
+export function maskedRecallIdForCall(session, callId) {
+  if (callId === undefined) return undefined
+  for (const nodeSeq of session.surface.nodes) {
+    const node = session.eventAt(nodeSeq)
+    if (node?.type !== 'tool/result') continue
+    const nodeMessage = session.deriveEventMessage(node)
+    if (!isMaskedMessage(nodeMessage)) continue
+    let cur = node
+    for (let hops = 0; hops < 32 && cur?.type === 'tool/result'; hops += 1) {
+      const m = session.deriveEventMessage(cur)
+      if ((m?.toolCallId ?? m?.source?.callId) === callId) {
+        const id = /Call recall_output with id "(\d+)"/.exec(textOf(nodeMessage))
+        return id ? id[1] : String(cur.seq)
+      }
+      const sources = cur.sourceEventSeqs
+      if (!Array.isArray(sources) || sources.length !== 1) break
+      cur = session.eventAt(sources[0])
+    }
+  }
+  return undefined
+}
+
+function textOf(message) {
+  return (message?.content ?? []).filter(b => b?.type === 'text').map(b => b.text).join('\n')
+}
