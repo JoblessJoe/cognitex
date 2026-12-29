@@ -10,14 +10,15 @@
 //      -> tools render at prompt START on Qwen, so the whole prefix misses.
 //   4. Read prompt_tokens_details.cached_tokens from the usage of each call.
 //
-//   node measure-a2.mjs [--url http://127.0.0.1:8080] [--model my-model]
+//   node measure-a2.mjs --url http://HOST:PORT --model ID
 //                        [--repeat N] [--tokens 40000]
 import { readFileSync } from 'node:fs'
 
 const args = process.argv.slice(2)
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt }
-const URL_BASE = opt('url', 'http://127.0.0.1:8080')
-const MODEL = opt('model', 'my-model')
+const URL_BASE = opt('url')
+const MODEL = opt('model')
+if (!URL_BASE || !MODEL) { console.error('--url and --model are required'); process.exit(1) }
 const REPEAT = Number(opt('repeat', 3))
 const TARGET_TOKENS = Number(opt('tokens', 40_000))
 

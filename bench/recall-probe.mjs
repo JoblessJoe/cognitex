@@ -25,8 +25,9 @@ import { TERSE_COMPACTION_INSTRUCTION } from '../terse-summary.js'
 
 const args = process.argv.slice(2)
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt }
-const TARGET = opt('target', 'http://127.0.0.1:8080')
-const MODEL = opt('model', 'my-model')
+const TARGET = opt('target')
+const MODEL = opt('model')
+if (!TARGET || !MODEL) { console.error('--target and --model are required'); process.exit(1) }
 const NEEDLES = Number(opt('needles', 20))
 const FILLER_TOKENS = Number(opt('filler-tokens', 45_000))
 const CAP = Number(opt('cap', 7168)) // 64k-window summary cap (engine-tune.js scaledSummaryCap)
