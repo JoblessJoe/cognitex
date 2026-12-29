@@ -16,7 +16,13 @@
  * Pure over a session-shaped object; index.js wires them up.
  */
 
+import { posix, resolve } from 'node:path'
 import { record, errData } from './ledger.js'
+
+/** One key per file: strips `./` and `//`, resolves against `cwd` when known (B15). */
+export function normalizePath(path, cwd) {
+  return typeof cwd === 'string' && cwd !== '' ? resolve(cwd, path) : posix.normalize(path)
+}
 
 
 /** Line-number range shown by a read result, from its `N: text` lines. */
@@ -132,10 +138,11 @@ export function isWriteToolName(name, writeTools = DEFAULT_WRITE_TOOLS) {
  * Read results whose content a later read (covering the same lines) or a
  * later `write` of the same path has made outdated, oldest first.
  * @param {any} session - `{ surface: { nodes }, eventAt, deriveEventMessage }`.
- * @param {{ minChars: number, readTools?: string[], writeTools?: string[], isMasked: (blocks: any[]) => boolean }} options
+ * @param {{ minChars: number, readTools?: string[], writeTools?: string[], isMasked: (blocks: any[], event: any, session: any) => boolean, cwd?: string }} options
  * @returns {{ seq: number, event: any, message: any, path: string, range: { first: number, last: number } | undefined, reason: 'reread' | 'rewritten' }[]}
  */
-export function supersededReads(session, { minChars, readTools = DEFAULT_READ_TOOLS, writeTools = DEFAULT_WRITE_TOOLS, isMasked }) {
+export function supersededReads(session, { minChars, readTools = DEFAULT_READ_TOOLS, writeTools = DEFAULT_WRITE_TOOLS, isMasked, cwd }) {
+  cwd ??= session.cwd ?? session.header?.cwd
   const calls = toolCallsById(session)
   const nodes = [...session.surface.nodes]
   // Walk newest -> oldest, remembering what later reads/writes covered.
@@ -148,8 +155,9 @@ export function supersededReads(session, { minChars, readTools = DEFAULT_READ_TO
     const message = session.deriveEventMessage(event)
     if (!message || message.isError) continue
     const call = calls.get(callIdOf(message))
-    const path = call?.args?.file_path
-    if (typeof path !== 'string') continue
+    const raw = call?.args?.file_path
+    if (typeof raw !== 'string') continue
+    const path = normalizePath(raw, cwd)
     if (isWriteToolName(call.name, writeTools)) {
       laterWrite.add(path)
       continue
@@ -162,7 +170,7 @@ export function supersededReads(session, { minChars, readTools = DEFAULT_READ_TO
     const rewritten = laterWrite.has(path)
     if (range !== undefined) laterReads.set(path, [...(laterReads.get(path) ?? []), range])
     if (!covered && !rewritten) continue
-    if (isMasked(message.content) || text.length < minChars) continue
+    if (isMasked(message.content, event, session) || text.length < minChars) continue
     found.push({ seq: nodes[i], event, message, path, range, reason: covered ? 'reread' : 'rewritten' })
   }
   return found.reverse()

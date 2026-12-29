@@ -37,13 +37,13 @@ import { DEFAULT_SUMMARY_MAX_TOKENS, scaledSummaryMaxTokens, scaledSummaryCap, t
 import { installTerseSummarizer, createTerseCanary } from './terse-summary.js'
 import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, supersededReads, toolCallsById, toolNameForCalls, DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './reads.js'
-import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking, loadRecallLogSnapshot, saveRecallLogSnapshot } from './adaptive.js'
+import { ADAPTIVE_DEFAULT_MIN_SAMPLES, ADAPTIVE_YOUNG_STEPS, adaptiveMasking, loadRecallLogSnapshot, saveRecallLogSnapshot } from './adaptive.js'
 import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { parseSeq, recallToolOutput } from './recall.js'
 import { NUDGE_DEFAULTS, nextNudge } from './nudge.js'
 import { labelMessage, labelSurfaceInjections, needsNoticeLabel } from './attribution.js'
 import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
-import { cognitexHome, errData, noteStep, record, sha256 } from './ledger.js'
+import { cognitexHome, errData, noteStep, record, sha256, stepOf } from './ledger.js'
 
 export const name = 'tool-compact-now'
 // `compaction` deliberately NOT in `inject`: that would make this plugin's
@@ -555,7 +555,7 @@ function flushNoticesAtIdle(session) {
 // another session's count. Pre-fix snapshots have no binding and still count
 // (legacy behavior, one process generation).
 for (const entry of loadRecallLogSnapshot()) {
-  if (!recallLog.has(entry.seq)) recallLog.set(entry.seq, { name: entry.name, count: entry.count, masked: entry.masked, ...(entry.session ? { session: entry.session } : {}) })
+  if (!recallLog.has(entry.seq)) recallLog.set(entry.seq, { name: entry.name, count: entry.count, masked: entry.masked, ...(entry.step !== undefined ? { step: entry.step } : {}), ...(entry.model ? { model: entry.model } : {}), ...(entry.session ? { session: entry.session } : {}) })
 }
 
 /** Throttled recall-log snapshot save (F2). Forced on every masking batch. */
@@ -805,6 +805,8 @@ function body(ctx, config) {
         required: true,
         description: 'The number from the hidden-output marker, e.g. "1234".',
       },
+      offset: { type: 'integer', description: 'Start at this character (to continue a cut recall).' },
+      limit: { type: 'integer', description: 'At most this many characters (default 60000, also capped by the room left in the window).' },
     },
     output: {
       schema: {
@@ -821,8 +823,14 @@ function body(ctx, config) {
     },
     async execute(args, exec) {
       if (!exec.agent) throw new Error('recall_output requires an owning agent session')
-      const result = recallToolOutput(exec.agent.session, args.id)
-      record(exec.agent.session, 'recall', { reason: result.found ? 'recalled' : 'not-found', id: String(args.id), callId: exec.callId, truncated: result.truncated ?? false, after: result.text })
+      // Room the window can still take: free tokens minus the reply reserve, at ~3 chars/token.
+      const usage = usageOf(ctx, exec.agent.session)
+      const reserve = config.maxOutputTokens === false ? 0 : config.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS
+      const room = usage.contextWindow !== undefined && usage.usedTokens !== undefined
+        ? Math.max(RECALL_MIN_ROOM_CHARS, (usage.contextWindow - usage.usedTokens - reserve) * 3)
+        : undefined
+      const result = recallToolOutput(exec.agent.session, args.id, { offset: args.offset, limit: args.limit, room })
+      record(exec.agent.session, 'recall', { reason: result.found ? 'recalled' : 'not-found', id: String(args.id), callId: exec.callId, truncated: result.truncated ?? false, offset: args.offset ?? 0, limit: args.limit ?? null, room: room ?? null, after: result.text })
       // T6: the recall log is the policy's only state. Count a recall only for
       // a result we actually masked (its id is in the log); an id that was never
       // hidden has nothing for the policy to learn from. The row's `session`
@@ -1137,9 +1145,13 @@ function body(ctx, config) {
     if (typeof meter?.estimateMessage !== 'function') return { masked: 0, tokensSaved: 0 }
     const session = agent.session
     // T6: fold the recall log into the fixed heuristic before scanning.
+    const route = session.requestContext?.()
+    const model = route?.provider && route?.model ? `${route.provider}/${route.model}` : undefined
+    const currentStep = stepOf(session)
     const adaptiveParams = adaptive.enabled
-      ? adaptiveMasking(recallLogEntries(recallLog), { minSamples: adaptive.minSamples })
+      ? adaptiveMasking(recallLogEntries(recallLog), { minSamples: adaptive.minSamples, currentStep, model })
       : { afterStepsMultiplier: {}, weightBonus: {} }
+    const policy = { adaptive: adaptive.enabled, minSamples: adaptive.minSamples, youngSteps: ADAPTIVE_YOUNG_STEPS, afterSteps: mask.afterSteps, afterStepsMultiplier: adaptiveParams.afterStepsMultiplier, weightBonus: adaptiveParams.weightBonus, model: model ?? null }
     const staleOptions = {
       ...mask,
       weightBonus: adaptiveParams.weightBonus,
@@ -1148,7 +1160,7 @@ function body(ctx, config) {
     const stale = staleToolResults(session, staleOptions)
     const outdated = mask.dedupeReads === false
       ? []
-      : supersededReads(session, { minChars: mask.dedupeMinChars, readTools: mask.readTools ?? DEFAULT_READ_TOOLS, writeTools: mask.writeTools ?? DEFAULT_WRITE_TOOLS, isMasked })
+      : supersededReads(session, { minChars: mask.dedupeMinChars, readTools: mask.readTools ?? DEFAULT_READ_TOOLS, writeTools: mask.writeTools ?? DEFAULT_WRITE_TOOLS, isMasked, cwd: session.cwd ?? session.header?.cwd })
     // An outdated read gets the clearer "outdated" marker even if it is also old.
     const bySeq = new Map(stale.map(c => [c.seq, c]))
     for (const c of outdated) bySeq.set(c.seq, c)
@@ -1167,8 +1179,8 @@ function body(ctx, config) {
     if (result.masked > 0) {
       const outdatedItems = result.items.filter(i => i.outdated)
       const staleItems = result.items.filter(i => !i.outdated)
-      if (staleItems.length > 0) record(session, 'mask', { reason: force ? 'forced-at-compaction' : 'stale-batch', count: staleItems.length, tokensBefore: sumOf(staleItems, 'tokensBefore'), tokensAfter: sumOf(staleItems, 'tokensAfter'), items: staleItems })
-      if (outdatedItems.length > 0) record(session, 'outdated-read', { reason: force ? 'forced-at-compaction' : 'stale-batch', count: outdatedItems.length, tokensBefore: sumOf(outdatedItems, 'tokensBefore'), tokensAfter: sumOf(outdatedItems, 'tokensAfter'), items: outdatedItems })
+      if (staleItems.length > 0) record(session, 'mask', { reason: 'stale', trigger: force ? 'forced-at-compaction' : 'stale-batch', ...policy, count: staleItems.length, tokensBefore: sumOf(staleItems, 'tokensBefore'), tokensAfter: sumOf(staleItems, 'tokensAfter'), items: staleItems })
+      if (outdatedItems.length > 0) record(session, 'outdated-read', { reason: 'outdated-read', trigger: force ? 'forced-at-compaction' : 'stale-batch', ...policy, count: outdatedItems.length, tokensBefore: sumOf(outdatedItems, 'tokensBefore'), tokensAfter: sumOf(outdatedItems, 'tokensAfter'), items: outdatedItems })
       // T6: remember what we just hid (name + recall count) so the policy can
       // learn from whether the model asks for it back. Stale candidates carry
       // .name, but outdated reads don't — build the call map once so the
@@ -1180,7 +1192,7 @@ function body(ctx, config) {
         // and every session has its own seq 42, so a recall of an id this
         // session never masked must not bump another session's count
         // (2026-12-27 review).
-        if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true, ...(session.id ? { session: session.id } : {}) })
+        if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true, ...(currentStep !== undefined ? { step: currentStep } : {}), ...(model ? { model } : {}), ...(session.id ? { session: session.id } : {}) })
       }
       pruneRecallLog(recallLog)
       // A masking batch is rare and worth a snapshot regardless of throttle (F2).
@@ -1243,7 +1255,7 @@ function body(ctx, config) {
         freeze: freezeMessage,
       })
     record(session, 'curate', {
-      reason: result.masked > 0 ? 'dropped' : 'nothing-dropped', requested: Array.isArray(args?.ids) ? args.ids.length : 0,
+      reason: 'curate', outcome: result.masked > 0 ? 'dropped' : 'nothing-dropped', requested: Array.isArray(args?.ids) ? args.ids.length : 0,
       count: result.masked, tokensBefore: sumOf(result.items, 'tokensBefore'), tokensAfter: sumOf(result.items, 'tokensAfter'),
       skipped, items: result.items,
     })
@@ -1880,6 +1892,8 @@ function body(ctx, config) {
 
 /** Reply reserve per request. Room for reasoning plus a large edit, far below 256k. */
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
+/** A recall page is never smaller than this, even in a full window (it would be useless otherwise). */
+const RECALL_MIN_ROOM_CHARS = 2000
 /** Cap in characters (~1k tokens) for one `read` or `bash` result, vs dsh's own 51,200 bytes. */
 const DEFAULT_BASH_MAX_CHARS = 8_000
 /** How long a saved full bash output survives in $TMPDIR before it is reaped. */
@@ -1987,9 +2001,11 @@ export function goalSurvivedOnSurface(session, fragment) {
  */
 export function logCuratedMasks(recallLog, session, toDrop) {
   const calls = toolCallsById(session)
+  const route = session.requestContext?.()
+  const model = route?.provider && route?.model ? `${route.provider}/${route.model}` : undefined
   for (const c of toDrop) {
     const name = toolNameForCalls(calls, c.message)
-    if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true, ...(session.id ? { session: session.id } : {}) })
+    if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true, ...(stepOf(session) !== undefined ? { step: stepOf(session) } : {}), ...(model ? { model } : {}), ...(session.id ? { session: session.id } : {}) })
   }
   pruneRecallLog(recallLog)
 }
