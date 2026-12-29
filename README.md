@@ -49,6 +49,8 @@ All keys are optional; `false` disables a feature.
     anchor:
       everySteps: 15          # re-inject the anchor every N steps
       stallSteps: 8           # warn after N steps without plan progress
+      goalReset: auto         # auto = a redirecting user message re-captures the Goal (old one kept under Previous goals); manual = never
+      retainDays: 30          # delete anchor files older than this at startup
     loopGuard:
       warnOn: 2               # strikes before the steer-note warn
       denyOn: 3               # strikes before the call is blocked

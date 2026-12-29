@@ -2355,3 +2355,54 @@ console.log('anchor research-gap tests ok')
   assert.ok(rows().some(e => e.kind === 'anchor' && e.reason === 'inject-periodic' && e.callId === 'w2' && e.text), 'periodic injection ledgered with call id + text')
   console.log('apply() wiring ledger ok')
 }
+
+// workstream B: goal follows the user; checkpoint phrase; file modes
+{
+  const A = await import('./anchor.js')
+  const { renderAnchorFile, renderAnchorInjection, firstUserText, latestHumanMessage, isRedirect, writeAnchorFile } = A
+  const um = (text, kind) => ({ type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text }], source: { kind } } } })
+  const mk = msgs => ({ surface: { nodes: msgs.map((_, i) => i) }, eventAt: s => msgs[s], deriveEventMessage: e => e.data.message })
+  const todos = [{ content: 'a', status: 'in_progress' }]
+
+  // pivot then 40 steps: the new goal is what gets injected
+  let file = renderAnchorFile({ existing: null, goalText: 'build the parser', todos, step: 1, now: 0 })
+  const sess = mk([um('build the parser', 'user'), um('ok', 'agent-instructions'), um('instead, write the docs', 'user')])
+  const latest = latestHumanMessage(sess)
+  assert.equal(latest.text, 'instead, write the docs')
+  assert.equal(isRedirect(latest.text, todos), true, 'redirect word')
+  assert.equal(isRedirect('also handle tabs', todos), false, 'plain follow-up')
+  assert.equal(isRedirect('thanks, now the next thing', [{ content: 'a', status: 'completed' }]), true, 'todos done')
+  file = renderAnchorFile({ existing: file, goalText: latest.text, resetGoal: true, todos, step: 2, now: 1 })
+  for (let step = 3; step <= 42; step++) file = renderAnchorFile({ existing: file, goalText: firstUserText(sess), todos, step, now: step })
+  for (const mode of ['periodic', 'stall', 'compaction']) {
+    const t = renderAnchorInjection(file, { mode })
+    assert.ok(t.includes('write the docs') && !t.includes('build the parser'), `${mode} injects new goal only`)
+    assert.ok(!t.includes('**a**') && !t.includes('Current step'), `${mode}: no model-written step`)
+  }
+  assert.ok(/## Previous goals\n- build the parser/.test(file), 'old goal kept')
+  let f2 = file
+  for (let i = 0; i < 10; i++) f2 = renderAnchorFile({ existing: f2, goalText: `goal ${i}`, resetGoal: true, todos, step: i, now: i })
+  assert.ok((f2.match(/^- /gm) ?? []).length < 20 && (f2.split('## Previous goals')[1].match(/^- /gm) ?? []).length <= 5, 'previous goals bounded')
+
+  // B13: a real goal mentioning the phrase is not rewritten
+  const g = "fix the 'automatically generated checkpoint' bug"
+  const r1 = renderAnchorFile({ existing: null, goalText: g, todos, step: 1, now: 0 })
+  const r2 = renderAnchorFile({ existing: r1, goalText: 'something else', todos, step: 2, now: 1 })
+  assert.ok(r2.includes(g) && !r2.includes('something else'), 'phrase mid-goal is not self-healed')
+  const bad = renderAnchorFile({ existing: null, goalText: 'This is an automatically generated checkpoint x', todos, step: 1, now: 0 })
+  assert.ok(renderAnchorFile({ existing: bad, goalText: 'real', todos, step: 2, now: 1 }).includes('real'), 'checkpoint-leading goal still healed')
+
+  // file modes
+  const dir = join(mkdtempSync(join(tmpdir(), 'cognitex-mode-')), 'anchors')
+  const p = join(dir, 's.md')
+  assert.equal(writeAnchorFile(p, 'x'), true)
+  assert.equal(statSync(p).mode & 0o777, 0o600, 'file 0600')
+  assert.equal(statSync(dir).mode & 0o777, 0o700, 'dir 0700')
+
+  // retainDays drives the reaper
+  const { reapAnchorFiles } = await import('./index.js')
+  const old = join(dir, 'old.md'); writeFileSync(old, 'x')
+  const past = new Date(Date.now() - 3 * 86_400_000); utimesSync(old, past, past)
+  assert.equal(reapAnchorFiles(dir, { maxAgeMs: 2 * 86_400_000 }), 1, 'retain window honoured')
+  console.log('workstream B anchor ok')
+}

@@ -26,7 +26,7 @@ import { compactRange } from './compact.js'
 import {
   anchorPath, completedCountOf, createStallTracker, currentTodos, firstUserText,
   parseAnchorSections, renderAnchorFile, renderAnchorInjection, readAnchorFile,
-  sectionBody, writeAnchorFile, replaceAnchorSection, SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_DECISIONS, ANCHOR_NOTICE,
+  sectionBody, writeAnchorFile, latestHumanMessage, isRedirect, isCheckpointGoal, replaceAnchorSection, SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_DECISIONS, ANCHOR_NOTICE,
 } from './anchor.js'
 import { apply as applyLoopGuard, createGuardRegistry } from './loop-guard.js'
 import { summarizeContextUsage } from './context-status.js'
@@ -94,7 +94,9 @@ export const Config = z.object({
     dir: z.string(),
     everySteps: z.natural().min(3).max(200),
     stallSteps: z.natural().min(2).max(100),
-  })).volatile().description('Durable goal anchor: a Markdown file outside the conversation holding the verbatim goal + plan, re-injected after compaction and periodically so a long task cannot drift. false = off.'),
+    goalReset: z.union([z.const('auto'), z.const('manual')]),
+    retainDays: z.natural().min(1).max(3650),
+  })).volatile().description('Durable goal anchor: a Markdown file outside the conversation holding the verbatim goal + plan, re-injected after compaction and periodically so a long task cannot drift. goalReset: "auto" (default) re-captures the Goal when a new human message is a redirect (old goal kept under Previous goals); "manual" never changes it. retainDays (default 30): anchor files older than this are deleted at startup. false = off.'),
   loopGuard: off(z.object({
     window: z.natural().min(5).max(100),
     warnOn: z.natural().min(2).max(10),
@@ -1039,7 +1041,7 @@ function body(ctx, config) {
   // each compaction. The checkpoint/summaryHints stay as defense-in-depth.
   const anchorCfg = config.anchor === false
     ? { enabled: false }
-    : { enabled: true, dir: join(homedir(), '.dsh', 'anchors'), everySteps: 15, stallSteps: 8, ...(config.anchor ?? {}) }
+    : { enabled: true, dir: join(homedir(), '.dsh', 'anchors'), everySteps: 15, stallSteps: 8, goalReset: 'auto', retainDays: 30, ...(config.anchor ?? {}) }
   // Reap anchor files from sessions closed long ago (once per process; a
   // settings remount must not sweep the directory again mid-session). Runs
   // even when the anchor is DISABLED, so profiles that turned it off still
@@ -1049,7 +1051,7 @@ function body(ctx, config) {
     const dirs = new Set([join(homedir(), '.dsh', 'anchors')])
     if (anchorCfg.enabled && typeof anchorCfg.dir === 'string' && anchorCfg.dir !== '') dirs.add(anchorCfg.dir)
     let removed = 0
-    for (const dir of dirs) removed += reapAnchorFiles(dir)
+    for (const dir of dirs) removed += reapAnchorFiles(dir, { maxAgeMs: (anchorCfg.retainDays ?? 30) * 86_400_000 })
     if (removed > 0) {
       record(null, 'reap', { reason: 'stale-anchor-files', removed, dirs: [...dirs] })
       ctx.logger?.info?.(`cognitex: reaped ${removed} stale anchor file(s)`)
@@ -1480,7 +1482,7 @@ function body(ctx, config) {
             queueNotice(session, msg)
           }
         }
-      } else if (sectionBody(parseAnchorSections(existingFile).sections, SEC_GOAL).includes('automatically generated checkpoint')) {
+      } else if (isCheckpointGoal(sectionBody(parseAnchorSections(existingFile).sections, SEC_GOAL))) {
         // Self-heal: a goal that is a compaction checkpoint preamble (early
         // bug scaffolded one) is re-captured from the real first message.
         const goal = firstUserText(session)
@@ -1495,6 +1497,26 @@ function body(ctx, config) {
         if (next !== existingFile) {
           const ok = writeAnchorFile(path, next)
           record(session, 'anchor', { reason: ok ? 'refresh' : 'refresh-write-failed', path, step, before: existingFile, after: next })
+        }
+      }
+      // Goal follows the user: a NEW human message that is a redirect re-captures the Goal.
+      const human = latestHumanMessage(session)
+      if (human && human.seq !== st.humanSeq) {
+        const first = st.humanSeq === undefined
+        st.humanSeq = human.seq
+        const cur = readAnchorFile(path)
+        if (!first && cur !== null) {
+          if (!isRedirect(human.text, todos)) {
+            record(session, 'anchor', { reason: 'goal-kept-not-redirect', step, path })
+          } else if (anchorCfg.goalReset !== 'auto') {
+            record(session, 'anchor', { reason: 'goal-reset-skipped-manual', step, path })
+          } else {
+            const next = renderAnchorFile({ existing: cur, goalText: human.text, resetGoal: true, todos, step, now: Date.now() })
+            const ok = writeAnchorFile(path, next)
+            if (ok) st.goalFragment = goalFragment(human.text)
+            record(session, 'anchor', { reason: ok ? 'goal-reset' : 'goal-reset-write-failed', path, step, before: cur, after: next })
+            info('cognitex: task anchor goal re-captured after a user redirect')
+          }
         }
       }
       const completed = completedCountOf(todos)

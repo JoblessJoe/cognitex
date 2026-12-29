@@ -430,3 +430,9 @@ compaction-summary, engine-tune, reply-cap, terse-swap, attribution, notice, can
 - `COGNITEX_HOME` moves the whole `~/.dsh/cognitex` tree (tests, sandboxes).
 - Text-block provenance: dsh accepts extra fields on text blocks, but they would reach provider adapters
   unvetted, so provenance stays the visible text prefix plus the ledger entry keyed by `callId`.
+
+## Anchor goal follows the user
+- The Goal is captured verbatim from the first human message. With `anchor.goalReset: auto` (default), a later human message (source kind `user`) re-captures it when it is a redirect: it contains an explicit redirect phrase (instead, new task, never mind, switch to, ...) or every todo is already completed. The old goal moves to a bounded `## Previous goals` section (5 entries, never injected). `manual` never changes it (hand-edit the file). Every outcome is a ledger `anchor` entry (`goal-reset`, `goal-kept-not-redirect`, `goal-reset-skipped-manual`).
+- The checkpoint self-heal only fires when the stored goal *starts with* the checkpoint preamble, not when it merely contains the phrase.
+- Periodic, stall and compaction injections carry only the verbatim Goal; the model-written Current step is not injected (it stays in the file).
+- Anchor files are 0600 in a 0700 dir; `anchor.retainDays` (default 30) sets the startup reap age.

@@ -25,7 +25,7 @@
  * Pure helpers only; index.js wires them to the session hooks and the file.
  */
 
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { record, errData } from './ledger.js'
 
@@ -41,6 +41,9 @@ export const SEC_SUCCESS = 'Success criteria'
 export const SEC_CURRENT = 'Current step'
 export const SEC_DECISIONS = 'Key decisions'
 export const SEC_UPDATED = 'Updated'
+/** Bounded history of earlier goals (kept after a redirect; never injected). */
+export const SEC_PREVIOUS = 'Previous goals'
+export const PREVIOUS_GOALS_MAX = 5
 
 const SECTION_ORDER = [SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_CURRENT, SEC_DECISIONS, SEC_UPDATED]
 
@@ -139,6 +142,38 @@ export function firstUserText(session) {
 }
 
 /**
+ * The most recent HUMAN message (source kind `user`) with its seq, or null.
+ * Sessions from old dsh that do not tag sources never match: no redirect
+ * detection there (the first-message goal simply stays).
+ * @returns {{ seq: number, text: string } | null}
+ */
+export function latestHumanMessage(session) {
+  let found = null
+  for (const seq of session.surface.nodes) {
+    const event = session.eventAt(seq)
+    if (event?.type !== 'user/message') continue
+    const message = session.deriveEventMessage(event)
+    if (message?.source?.kind !== HUMAN_SOURCE_KIND || !Array.isArray(message.content)) continue
+    const text = message.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n').trim()
+    if (text && !text.startsWith(CHECKPOINT_MARKER)) found = { seq, text }
+  }
+  return found
+}
+
+// ponytail: keyword rule, English only; upgrade to a model-free classifier if it misfires.
+const REDIRECT_RE = /\b(instead|new task|never ?mind|forget (that|it|this|about)|scrap (that|this)|change of plan|switch to|different (task|thing)|stop (that|this|doing)|let'?s (now )?(do|work on|move on))\b/i
+
+/**
+ * Is a NEW human message a goal change? Deterministic: explicit redirect
+ * words, or every todo already completed (the old plan is done, so the next
+ * message starts new work).
+ */
+export function isRedirect(text, todos) {
+  if (REDIRECT_RE.test(String(text ?? ''))) return true
+  return Array.isArray(todos) && todos.length > 0 && todos.every(t => t?.status === 'completed')
+}
+
+/**
  * The latest todo list (last-write-wins) from `todo/write` events on the surface.
  * Mirrors the `todos` session projection but works on the raw event stream so the
  * helper stays testable with a minimal fake session.
@@ -214,8 +249,9 @@ const WHY_TEMPLATE =
  * @param {number} p.now - epoch ms.
  * @param {string} [p.lineage] - parent session id (subagents only; F7).
  * @param {number} [p.percentUsed] - context usage percent, for the Updated line.
+ * @param {boolean} [p.resetGoal] - replace the Goal with goalText (user redirect); the old one moves to Previous goals.
  */
-export function renderAnchorFile({ existing, goalText, todos, step, now, lineage, percentUsed }) {
+export function renderAnchorFile({ existing, goalText, todos, step, now, lineage, percentUsed, resetGoal }) {
   const { preamble, sections } = parseAnchorSections(existing)
   const get = name => sectionBody(sections, name)
 
@@ -225,7 +261,12 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, lineage
   // Only when a replacement exists — a substring match alone must never erase
   // the only durable copy of the goal (2026-12-27 review).
   let goal = get(SEC_GOAL)
-  if (goal.includes('automatically generated checkpoint') && goalText) goal = ''
+  if (isCheckpointGoal(goal) && goalText) goal = ''
+  let previous = sectionBody(sections, SEC_PREVIOUS).split('\n').filter(l => l.startsWith('- '))
+  if (resetGoal && goalText && goal && truncate(goalText, GOAL_MAX_CHARS) !== goal) {
+    previous = [`- ${oneLine(goal, 300)}`, ...previous].slice(0, PREVIOUS_GOALS_MAX)
+    goal = ''
+  }
   if (!goal && goalText) goal = truncate(goalText, GOAL_MAX_CHARS)
 
   // Why / decisions: preserve whatever is there; fill the template only if empty.
@@ -271,10 +312,16 @@ export function renderAnchorFile({ existing, goalText, todos, step, now, lineage
   // may hand-edit any section in — dropping them on every re-render would
   // silently lose content. They keep their file order, appended after the
   // canonical six.
+  if (previous.length) pushSection(out, SEC_PREVIOUS, previous.join('\n'))
   for (const section of sections) {
-    if (!SECTION_ORDER.includes(section.name)) pushSection(out, section.name, section.body.join('\n').trim())
+    if (!SECTION_ORDER.includes(section.name) && section.name !== SEC_PREVIOUS) pushSection(out, section.name, section.body.join('\n').trim())
   }
   return out.join('\n') + '\n'
+}
+
+/** A stored goal that IS a checkpoint preamble (leading, not merely mentioning the phrase). */
+export function isCheckpointGoal(goal) {
+  return String(goal ?? '').trimStart().startsWith(CHECKPOINT_MARKER)
 }
 
 function pushSection(out, name, body) {
@@ -344,7 +391,6 @@ function truncate(text, max) {
 export function renderAnchorInjection(fileText, { mode, stalledSteps, completed }) {
   const { sections } = parseAnchorSections(fileText ?? '')
   const goal = oneLine(sectionBody(sections, SEC_GOAL), 300)
-  const current = oneLine(sectionBody(sections, SEC_CURRENT), 200)
   // Attribution first: weak session models read an unframed `[task anchor]`
   // user-role message as the human talking ("the user resent the same
   // message" — observed 2026-12-12, session b00037d3). Say who/what it is
@@ -352,13 +398,13 @@ export function renderAnchorInjection(fileText, { mode, stalledSteps, completed 
   const notice = ANCHOR_NOTICE
   if (mode === 'stall') {
     return `${notice} No plan progress for ${stalledSteps ?? '?'} steps (completed count frozen at ${completed ?? '?'}). `
-      + `Goal: ${goal || '(see anchor file)'}. ${current || ''} `
+      + `Goal: ${goal || '(see anchor file)'}. `
       + `Re-read the anchor. Either the plan is wrong (update it), the approach is not working (change it), or you should ask the user. Do not repeat failed actions.`
   }
   const lead = mode === 'compaction'
     ? `${notice} context was just compacted; this is the durable goal`
     : notice
-  return `${lead}. Goal: ${goal || '(see anchor file)'}. ${current} `
+  return `${lead}. Goal: ${goal || '(see anchor file)'}. `
     + `Continue with the next pending step; do not redo completed steps, and do not drift from the goal.`
 }
 
@@ -379,8 +425,9 @@ function oneLine(text, max) {
 export function writeAnchorFile(path, text) {
   const tmp = `${path}.tmp-${process.pid}`
   try {
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(tmp, text, 'utf8')
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    chmodSync(dirname(path), 0o700)
+    writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 })
     renameSync(tmp, path)
     return true
   } catch (error) {
