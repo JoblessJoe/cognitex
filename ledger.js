@@ -16,16 +16,13 @@
  */
 
 import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, mkdirSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { readFileSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { appendSafe, cognitexHome } from './safefs.js'
 
 export const LEDGER_RECORD_TYPE = 'plugin:cognitex/intervention'
 
-/** cognitex's state dir (`COGNITEX_HOME` overrides it; tests and sandboxes). Read lazily. */
-export function cognitexHome() {
-  return process.env.COGNITEX_HOME || join(homedir(), '.dsh', 'cognitex')
-}
+export { cognitexHome }
 
 let version = 'unknown'
 try {
@@ -119,11 +116,18 @@ function safeJson(value) {
   })
 }
 
+/** Per-session ledger file cap; past it the file rotates to `<id>.jsonl.1` (one generation kept). */
+let ledgerMaxBytes = 10 * 1024 * 1024
+export function setLedgerMaxBytes(n) { ledgerMaxBytes = n }
+
 function appendJsonl(sessionId, entry) {
-  const dir = join(cognitexHome(), 'ledger')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  try { chmodSync(dir, 0o700) } catch { /* ledger-exempt: best-effort tighten; the append below is what matters */ }
-  appendFileSync(ledgerPath(sessionId), safeJson(entry) + '\n', { mode: 0o600 })
+  const path = ledgerPath(sessionId)
+  let size = 0
+  try { size = statSync(path).size } catch { /* ledger-exempt: absent file = size 0 */ }
+  if (size >= ledgerMaxBytes) {
+    try { renameSync(path, `${path}.1`) } catch { /* ledger-exempt: rotation is best effort; the append below still happens */ }
+  }
+  appendSafe(path, safeJson(entry) + '\n')
 }
 
 /** Standard payload for `record(session, 'error', ...)`: where it failed, the message, the errno code. */

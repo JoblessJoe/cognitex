@@ -1,6 +1,6 @@
 {
   "name": "cognitex",
-  "version": "0.6.73",
+  "version": "0.6.74",
   "description": "Context engineering for local LLMs: a durable goal anchor, loop guard, safe-point compaction, and output masking so small models stay on track over long agentic tasks.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/cognitex",
@@ -33,7 +33,7 @@
       "patch": "./cordis.patch.yml"
     },
     "compatibility": {
-      "dsh": ">=0.2.0-rc.2"
+      "dsh": ">=0.2.0-rc.2 <0.3.0"
     },
     "client": {
       "platform": "web",
@@ -58,6 +58,7 @@
     ],
     "capabilities": {
       "provides": [
+        "tool:anchor_update",
         "tool:compact_now",
         "tool:context_status",
         "tool:curate",
@@ -65,7 +66,7 @@
       ]
     },
     "compatibility": {
-      "dsh": ">=0.2.0-rc.2",
+      "dsh": ">=0.2.0-rc.2 <0.3.0",
       "node": ">=22"
     },
     "permissions": {}
@@ -92,6 +93,7 @@
     "client.js",
     "nudge.js",
     "ledger.js",
+    "safefs.js",
     "attribution.js",
     "DETAILS.md"
   ],
@@ -101,15 +103,15 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.0",
-    "@deepseek-ai/dsh-compaction": ">=0.2.0-rc.2",
-    "@deepseek-ai/dsh-llm": ">=0.2.0-rc.2",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2",
+    "@deepseek-ai/dsh-compaction": ">=0.2.0-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.2.0-rc.2 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0",
     "@deepseek-ai/schemastery": "*"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-compaction": "0.0.1-rc.5",
-    "@deepseek-ai/dsh-llm": "0.0.1-rc.5",
-    "@deepseek-ai/dsh-tools": "0.0.1-rc.5"
+    "@deepseek-ai/dsh-compaction": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.2.0-rc.2"
   },
   "exports": {
     ".": "./index.js",

@@ -4,14 +4,47 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # min = peer range floor (also the devDependencies pin); latest = newest tested release in the range
+        dsh: ['0.2.0-rc.2', '0.2.2-rc.5']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm install --no-audit --no-fund
+      - name: Install dsh ${{ matrix.dsh }}
+        run: npm install --no-save --no-audit --no-fund @deepseek-ai/dsh-compaction@${{ matrix.dsh }} @deepseek-ai/dsh-llm@${{ matrix.dsh }} @deepseek-ai/dsh-tools@${{ matrix.dsh }}
       - run: npm test
+
+  # Real dsh Session + format validator. Needs the dsh source checkout; runs only when the
+  # repo variable DSH_SRC_REPO (owner/name) is set, weekly or on demand. Set DSH_SRC_TOKEN if it is private.
+  real-session:
+    if: ${{ vars.DSH_SRC_REPO != '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DSH_SRC_REPO }}
+          token: ${{ secrets.DSH_SRC_TOKEN || github.token }}
+          path: dsh-src
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+        working-directory: dsh-src
+      - run: node --import tsx/esm "$GITHUB_WORKSPACE/test-real-session.mjs"
+        working-directory: dsh-src
+        env:
+          DSH_SRC: ${{ github.workspace }}/dsh-src

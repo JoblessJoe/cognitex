@@ -4,7 +4,7 @@
  *
  * The only state is the plugin's recall log (index.js): every recall is one
  * entry. The log is module-scoped (survives a settings remount) and its
- * per-class aggregates are ALSO persisted to ~/.dsh/cognitex/adaptive.json,
+ * per-class aggregates are ALSO persisted to ~/.dsh/cognitex/recall-log.json,
  * so the policy survives a process restart instead of re-learning from zero
  * (REVIEW-2026-12-16 W13/F2). This module is pure over that log so test.js
  * can drive it without a running harness.
@@ -18,10 +18,16 @@
  * heuristic.
  */
 
+<<<<<<< HEAD
 import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomBytes } from 'node:crypto'
+=======
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { writeFileSafe, cognitexHome } from './safefs.js'
+>>>>>>> worktree-agent-a9ba7adf9cd92036a
 import { record, errData } from './ledger.js'
 
 /** Minimum class samples before we trust the signal for that class. */
@@ -115,7 +121,7 @@ function extraOf(e) {
 
 /** Default persistence path: ~/.dsh/cognitex/recall-log.json. */
 export function recallLogStorePath() {
-  return join(homedir(), '.dsh', 'cognitex', 'recall-log.json')
+  return join(cognitexHome(), 'recall-log.json')
 }
 
 /**
@@ -175,15 +181,15 @@ export function saveRecallLogSnapshot(entries, path = recallLogStorePath()) {
     out.push({ seq: e.seq, name: e.name, count: e.count ?? 0, masked: e.masked !== false, ...(session ? { session } : {}), ...extraOf(e) })
     if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
   }
+<<<<<<< HEAD
   const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+=======
+>>>>>>> worktree-agent-a9ba7adf9cd92036a
   try {
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(tmp, JSON.stringify({ version: 1, entries: out }), 'utf8')
-    renameSync(tmp, path)
+    writeFileSafe(path, JSON.stringify({ version: 1, entries: out }))
     return true
   } catch (error) {
     record(null, 'error', errData('saveRecallLogSnapshot', error, { path }))
-    try { unlinkSync(tmp) } catch { /* ledger-exempt: nothing to clean up; the write failure is recorded above */ }
     return false
   }
 }

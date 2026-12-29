@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/JoblessJoe/smart-compaction/main/.github/assets/banner.svg?v=2" alt="smart-compaction: dsh auto-compacts mid-task; with smart-compaction the model compacts between tasks" width="100%">
+  <img src="https://raw.githubusercontent.com/JoblessJoe/smart-compaction/main/.github/assets/banner.svg?v=2" alt="cognitex: dsh auto-compacts mid-task; with cognitex the model compacts between tasks" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/smart-compaction"><img src="https://img.shields.io/npm/v/smart-compaction?color=a78bfa&label=npm" alt="npm version"></a>
-  <a href="https://www.npmjs.com/package/smart-compaction"><img src="https://img.shields.io/npm/dm/smart-compaction?color=a78bfa" alt="npm downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/JoblessJoe/smart-compaction?color=a78bfa" alt="MIT license"></a>
-  <a href="https://joblessjoe.com/smart-compaction"><img src="https://img.shields.io/badge/website-joblessjoe.com-a78bfa" alt="project page on joblessjoe.com"></a>
+  <a href="https://www.npmjs.com/package/cognitex"><img src="https://img.shields.io/npm/v/cognitex?color=a78bfa&label=npm" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/cognitex"><img src="https://img.shields.io/npm/dm/cognitex?color=a78bfa" alt="npm downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/JoblessJoe/cognitex?color=a78bfa" alt="MIT license"></a>
+  <a href="https://joblessjoe.com/cognitex"><img src="https://img.shields.io/badge/website-joblessjoe.com-a78bfa" alt="project page on joblessjoe.com"></a>
   <a href="https://github.com/awesome-dsh-plugin/awesome-dsh-plugin"><img src="https://img.shields.io/badge/awesome-dsh--plugin-fc60a8" alt="listed on awesome-dsh-plugin"></a>
 </p>
 
@@ -16,16 +16,16 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plug
 
 - **Agent-controlled compaction:** the agent can compact (`compact_now`) when a job is done, and check how full its context is (`context_status`).
 - **Reminders at the right moment:** when the agent finishes a todo item with usage near the threshold, it gets a one-line note. Past the threshold the note repeats every 5%. The agent decides.
-- **Automatic backup:** if the agent doesn't compact, the plugin does it for them after a finished todo, once usage is past your threshold (default 80%).
+- **Automatic backup:** if the agent doesn't compact, the plugin does it for them after a finished todo, once usage is past your threshold (default 65%).
 - **Old tool output hidden, not lost:** big old results shrink to a preview. The agent can bring any of them back (`recall_output`) or hide more itself (`curate`).
 - **Smaller bash output:** very long command output is cut, and the full text is saved to a file.
 - **Better summaries:** the summarizer is told to keep goals, decisions and file paths.
-- **Fixes dsh's early trigger:** dsh alone compacts at 33-45% on 128k local models. With this plugin it happens near 80%.
+- **Fixes dsh's early trigger:** dsh alone compacts at 33-45% on 128k local models. With this plugin it happens near 65% (at a safe point) and at the latest 85%.
 - **Shared-memory aware:** if several chats share one local model's memory (llama.cpp `--kv-unified`), each one compacts against its fair share.
-- **Settings page:** change the threshold, reminders and limits under **Plugins → smart-compaction**.
+- **Settings page:** change the threshold, reminders and limits under **Plugins → cognitex**.
 
 ```bash
-npx @deepseek-ai/dsh plugin --profile web add smart-compaction
+npx @deepseek-ai/dsh plugin --profile web add cognitex
 ```
 
 The web profile reloads live, so there's nothing to restart. Details and edge cases under [Install](#install).
@@ -44,8 +44,8 @@ blind token counter.
 
 ## What it does
 
-Four tools: `compact_now` and `context_status` are no-argument, `curate` takes ids, and
-`recall_output` takes a single id.
+Five tools: `compact_now` and `context_status` are no-argument, `curate` takes ids,
+`recall_output` takes a single id, and `anchor_update` edits the goal anchor.
 
 **`compact_now`**
 
@@ -152,9 +152,12 @@ context, and hiding old output works about as well as a summary at half the cost
 
 **Bash cap** (`bashMaxChars`, default 8,000; `bashCap`, default `"head-tail"`)
 
-- One `bash`/`job_output` result longer than the cap is cut; the full output is always saved under
-  `$TMPDIR/cognitex-output/` and the marker names the file, telling the model to use the `read` or `grep` tool on it (with `offset` to page) — not
-  `bash`, whose sandbox may have a separate `/tmp` — so nothing is lost and the command is not re-run.
+- One `bash`/`job_output` result longer than the cap is cut; the full output is saved under
+  `~/.dsh/cognitex/outputs/<session>/` and the marker names the file, telling the model to use the `read` or `grep` tool on it (with `offset` to page)
+  rather than re-run the command. Failed (`isError`) bash results are capped the same way. A saved output is
+  capped at 5 MB (the tail is kept, the ledger says `fullOutputTruncated`), and a session stops saving at 100 MB (ledgered).
+  `bashCapPatterns` is checked at mount: invalid, over 200 chars, wrong type or nested-quantifier (ReDoS-prone)
+  patterns fall back to the default with a ledger entry and a notice.
 - `head-tail` keeps the head and the tail (errors and exit codes land at the end).
 - `errors` keeps only the lines that look like failures (regex configurable via
   `bashCapPatterns`) plus the last 50 lines; it is used only when that is smaller than head-tail,
@@ -239,19 +242,19 @@ Into your dsh **web profile** (`web` below is the profile name; use whichever pr
 session). From a source checkout, use `pnpm dsh` instead of `npx @deepseek-ai/dsh`:
 
 ```bash
-npx @deepseek-ai/dsh plugin --profile web add smart-compaction
+npx @deepseek-ai/dsh plugin --profile web add cognitex
 ```
 
 This installs the package and adds it to `dsh.profile.bundles` for you. (No local `dsh` binary?
 Run the equivalent by hand from the profile directory, e.g. `~/.dsh/profiles/web/`: `pnpm add
-smart-compaction`, then add `"smart-compaction"` to that `package.json`'s `dsh.profile.bundles`
+cognitex`, then add `"cognitex"` to that `package.json`'s `dsh.profile.bundles`
 array yourself.)
 
 No build step, no restart: the shipped `web` profile reloads live, and the plugin shows up under
 **Plugins** right away. Profiles without live reload (`tui`, `headless`, …) pick it up on their next
 start.
 
-**Uninstall:** `npx @deepseek-ai/dsh plugin --profile web remove smart-compaction`.
+**Uninstall:** `npx @deepseek-ai/dsh plugin --profile web remove cognitex`.
 
 <details>
 <summary><b>Requirements and preset-isolated profiles</b> (read this if <code>compact_now</code> says no compaction service is configured)</summary>
@@ -280,7 +283,7 @@ erroring.
 
 ### Tell the model when to use it
 
-This is baked into both tools' own descriptions, so it works out of the box with no setup: each
+This is baked into the tools' own descriptions, so it works out of the box with no setup: each
 tool's description tells the model to check `context_status` right after finishing a
 self-contained step (e.g. right after `todo_write` marks an item `completed`) and to follow up
 with `compact_now` once usage climbs past roughly 70-90%. Since both descriptions are sent to the
@@ -318,8 +321,8 @@ or after it — whenever the fit looks tight.
 Requires Node 22+. Plain JS, no build step — `git clone`, `pnpm install`, done.
 
 ```bash
-git clone https://github.com/JoblessJoe/smart-compaction.git
-cd smart-compaction
+git clone https://github.com/JoblessJoe/cognitex.git
+cd cognitex
 pnpm install
 node test.js
 ```
@@ -406,7 +409,7 @@ model/summarizer-side issue, not something `compact_now` itself controls.
 
 MIT
 
-> **中文简介** · DeepSeek Harness (dsh) 插件：让模型自己决定**何时**压缩上下文，而不是在任务中途被固定的 token 阈值打断。提供 `compact_now`（在安全时机压缩，回合中途也可用）和 `context_status`（对照会话实际的上下文窗口显示真实 token 用量）；某个待办事项完成且上下文已用过半时，也会自动压缩。无需配置，不改动 dsh 核心。<br>安装：`npx @deepseek-ai/dsh plugin --profile web add smart-compaction`（web 配置实时加载，无需重启）
+> **中文简介** · DeepSeek Harness (dsh) 插件：让模型自己决定**何时**压缩上下文，而不是在任务中途被固定的 token 阈值打断。提供 `compact_now`（在安全时机压缩，回合中途也可用）和 `context_status`（对照会话实际的上下文窗口显示真实 token 用量）；某个待办事项完成且上下文已用过半时，也会自动压缩。无需配置，不改动 dsh 核心。<br>安装：`npx @deepseek-ai/dsh plugin --profile web add cognitex`（web 配置实时加载，无需重启）
 
 ## Intervention ledger (nothing is silent)
 
@@ -427,7 +430,14 @@ compaction-summary, engine-tune, reply-cap, terse-swap, attribution, notice, can
   dropped past the 5-per-session cap, and notices still queued when the agent goes idle are ledgered then.
 - **Bash cap:** the full output is kept at `~/.dsh/cognitex/outputs/<session>/<callId>.txt` (dir 0700, file
   0600, never overwritten) for 30 days (same as anchors); the ledger entry has path, size and sha256.
-- `COGNITEX_HOME` moves the whole `~/.dsh/cognitex` tree (tests, sandboxes).
+- `COGNITEX_HOME` moves the whole `~/.dsh/cognitex` tree (tests, sandboxes). Everything under it (ledger,
+  outputs, `compactions.json`, `recall-log.json`) is dir 0700 / file 0600, owner-checked, and never written
+  through a symlink. Ledger files rotate to `<id>.jsonl.1` at 10 MB and are swept with the 30-day retention.
+- `COGNITEX_TRACE=/path` must be inside `COGNITEX_HOME`, or a plain file whose directory path has no symlinks;
+  anything else is refused (ledgered once).
+- **Compatibility gate:** history rewrites (masking, `curate`, attribution labels) only run when the installed
+  `@deepseek-ai/dsh-compaction` is within `TESTED_DSH_RANGE` (`>=0.2.0-rc.2 <0.3.0`). Outside it they are off,
+  a `compat` entry is ledgered and a one-time notice is queued. An unknown version is allowed and ledgered.
 - Text-block provenance: dsh accepts extra fields on text blocks, but they would reach provider adapters
   unvetted, so provenance stays the visible text prefix plus the ledger entry keyed by `callId`.
 
