@@ -413,7 +413,7 @@ MIT
 
 ## Changelog
 
-### 0.7.0
+### 0.7 (everything since 0.6.66)
 - **Intervention ledger:** every mask, cap, hint, deny, anchor write, compaction (with cause), engine tune and skipped or failed action is recorded; no `catch` is silent. Full capped bash output is kept per session with a sha256 in the ledger (see "Intervention ledger").
 - **Anchor follows the user:** `anchor.goalReset` (default `auto`) re-captures the Goal on a redirecting message and keeps old goals under Previous goals; injections carry only the verbatim Goal; anchor files are 0600.
 - **Loop guard:** no false deny after file-changing `bash` commands; warnings are tied to their own call; masked output is named by recall id; `bash` `description` no longer hides identical commands.
