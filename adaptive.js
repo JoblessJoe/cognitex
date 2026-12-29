@@ -26,15 +26,24 @@ import { record, errData } from './ledger.js'
 /** Minimum class samples before we trust the signal for that class. */
 export const ADAPTIVE_DEFAULT_MIN_SAMPLES = 3
 
+/** An unrecalled entry only counts toward `never` after this many later steps (it had no chance to be asked for yet). */
+export const ADAPTIVE_YOUNG_STEPS = 8
+
 /**
  * Aggregate recall entries per tool-name class.
- * @param {{ name?: string, count: number, masked?: boolean }[]} entries
+ * Unbiased: an unrecalled entry younger than `youngSteps` (needs `entry.step`
+ * and `currentStep`; step-less legacy entries count as old) is skipped, and
+ * with `model` set, entries from a different known model are ignored.
+ * @param {{ name?: string, count: number, masked?: boolean, step?: number, model?: string }[]} entries
+ * @param {{ currentStep?: number, youngSteps?: number, model?: string }} [options]
  * @returns {Map<string, { samples: number, never: number, often: number }>}
  */
-export function recallClassStats(entries) {
+export function recallClassStats(entries, { currentStep, youngSteps = ADAPTIVE_YOUNG_STEPS, model } = {}) {
   const byName = new Map()
   for (const entry of entries ?? []) {
     if (!entry || entry.name === undefined || entry.masked === false) continue
+    if (model !== undefined && entry.model !== undefined && entry.model !== model) continue
+    if (entry.count === 0 && Number.isFinite(entry.step) && Number.isFinite(currentStep) && currentStep - entry.step < youngSteps) continue
     const stats = byName.get(entry.name) ?? { samples: 0, never: 0, often: 0 }
     stats.samples += 1
     if (entry.count === 0) stats.never += 1
@@ -47,15 +56,15 @@ export function recallClassStats(entries) {
 /**
  * The per-class adjustments to apply to the fixed mask heuristic.
  * @param {{ name?: string, count: number, masked?: boolean }[]} entries - recall log.
- * @param {{ minSamples?: number }} [options]
+ * @param {{ minSamples?: number, currentStep?: number, youngSteps?: number, model?: string }} [options]
  * @returns {{
  *   afterStepsMultiplier: Record<string, number>,
  *   weightBonus: Record<string, number>,
  * }} - `afterStepsMultiplier[name]` (>1 keeps that class visible longer),
  * `weightBonus[name]` (>0 masks it sooner). Names below `minSamples` are absent.
  */
-export function adaptiveMasking(entries, { minSamples = ADAPTIVE_DEFAULT_MIN_SAMPLES } = {}) {
-  const stats = recallClassStats(entries)
+export function adaptiveMasking(entries, { minSamples = ADAPTIVE_DEFAULT_MIN_SAMPLES, ...ageOptions } = {}) {
+  const stats = recallClassStats(entries, ageOptions)
   return maskingFromStats(stats, { minSamples })
 }
 
@@ -95,6 +104,14 @@ export function maskingFromStats(stats, { minSamples = ADAPTIVE_DEFAULT_MIN_SAMP
 // ids it masked itself, and masking that seq overwrites any stale entry.
 // A corrupt/unreadable file is ignored (fresh start), never thrown into boot.
 
+/** Optional `step` / `model` fields (absent in version-1 files written before they existed; the format stays version 1). */
+function extraOf(e) {
+  return {
+    ...(Number.isFinite(e.step) ? { step: e.step } : {}),
+    ...(typeof e.model === 'string' && e.model !== '' ? { model: e.model } : {}),
+  }
+}
+
 /** Default persistence path: ~/.dsh/cognitex/recall-log.json. */
 export function recallLogStorePath() {
   return join(homedir(), '.dsh', 'cognitex', 'recall-log.json')
@@ -123,7 +140,7 @@ export function loadRecallLogSnapshot(path = recallLogStorePath()) {
     // Carry the masking-session binding through (2026-12-27 review) so the
     // cross-session recall guard survives a restart. Absent on pre-fix files.
     const session = typeof e.session === 'string' && e.session !== '' ? e.session : undefined
-    out.push({ seq: e.seq, name: e.name, count, masked: e.masked !== false, ...(session ? { session } : {}) })
+    out.push({ seq: e.seq, name: e.name, count, masked: e.masked !== false, ...(session ? { session } : {}), ...extraOf(e) })
     if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
   }
   return out
@@ -145,7 +162,7 @@ export function saveRecallLogSnapshot(entries, path = recallLogStorePath()) {
     if (!e || typeof e.seq !== 'number' || e.name === undefined) continue
     // Persist the masking-session binding (2026-12-27 review); absent = legacy.
     const session = typeof e.session === 'string' && e.session !== '' ? e.session : undefined
-    out.push({ seq: e.seq, name: e.name, count: e.count ?? 0, masked: e.masked !== false, ...(session ? { session } : {}) })
+    out.push({ seq: e.seq, name: e.name, count: e.count ?? 0, masked: e.masked !== false, ...(session ? { session } : {}), ...extraOf(e) })
     if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
   }
   const tmp = `${path}.tmp-${process.pid}`

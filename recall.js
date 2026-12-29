@@ -34,12 +34,15 @@ export function parseSeq(id) {
 }
 
 /**
- * Full original text of the tool result behind `id`.
+ * Original text of the tool result behind `id`, one page at a time.
+ * A page is at most `min(limit ?? MAX_RECALL_CHARS, MAX_RECALL_CHARS, room)`
+ * chars from `offset`; when cut, the text says which `offset` continues.
  * @param {any} session - `{ eventAt(seq), deriveEventMessage(event) }`.
  * @param {unknown} id
- * @returns {{ found: false, text: string } | { found: true, seq: number, text: string, truncated: boolean }}
+ * @param {{ offset?: number, limit?: number, room?: number }} [page] - `room`: chars the window can still take (caller keeps the reply reserve out of it).
+ * @returns {{ found: false, text: string } | { found: true, seq: number, text: string, truncated: boolean, total: number, offset: number }}
  */
-export function recallToolOutput(session, id) {
+export function recallToolOutput(session, id, { offset, limit, room } = {}) {
   const seq = parseSeq(id)
   if (seq === undefined) return { found: false, text: `Invalid id "${String(id)}": pass the number from the mask, e.g. "1234".` }
   const event = originalToolResult(session, seq)
@@ -48,13 +51,23 @@ export function recallToolOutput(session, id) {
   const text = (message?.content ?? [])
     .map(b => (b?.type === 'text' ? b.text : `[${String(b?.type)}]`))
     .join('\n')
-  const truncated = text.length > MAX_RECALL_CHARS
+  const start = Number.isFinite(offset) ? Math.min(Math.max(0, Math.floor(offset)), text.length) : 0
+  const caps = [MAX_RECALL_CHARS]
+  if (Number.isFinite(limit) && limit > 0) caps.push(Math.floor(limit))
+  const roomCapped = Number.isFinite(room) && room < Math.min(...caps)
+  if (Number.isFinite(room)) caps.push(Math.max(1, Math.floor(room)))
+  const size = Math.min(...caps)
+  const end = Math.min(text.length, start + size)
+  const truncated = end < text.length
+  const why = roomCapped ? ' (cut to the window room left; compact or curate first for more)' : ''
   return {
     found: true,
     seq: event.seq,
     truncated,
+    total: text.length,
+    offset: start,
     text: truncated
-      ? `${text.slice(0, MAX_RECALL_CHARS)}\n[recall cut at ${MAX_RECALL_CHARS} of ${text.length} chars]`
-      : text,
+      ? `${text.slice(start, end)}\n[recall cut at ${end} of ${text.length} chars${why}. Call recall_output again with id "${seq}" and offset=${end} to continue.]`
+      : text.slice(start),
   }
 }

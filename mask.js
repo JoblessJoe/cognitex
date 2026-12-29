@@ -86,30 +86,41 @@ export function textChars(blocks) {
  */
 export const MASK_SOURCE = { kind: 'cognitex' }
 
-/** Whether a tool result's content already carries one of our markers. */
-export function isMasked(blocks) {
-  return (blocks ?? []).some(b => b?.type === 'text' && typeof b.text === 'string'
-    && /\[(?:smart-compaction|cognitex): [^\]]*Call recall_output with id "\d+"/.test(b.text))
+const MARKER_RE = /\[(?:smart-compaction|cognitex): [^\]]*Call recall_output with id "\d+"/
+
+/** Whether blocks carry marker TEXT. Text alone is forgeable: use `isMasked(blocks, event, session)`. */
+export function hasMarkerText(blocks) {
+  return (blocks ?? []).some(b => b?.type === 'text' && typeof b.text === 'string' && MARKER_RE.test(b.text))
 }
 
 /**
- * The stronger, structural check: a result is masked when its message carries
- * the `cognitex` source, or (fallback) its text matches the marker pattern.
- * Text alone is fragile — a model quoting an old marker would false-positive —
- * so callers that have the message should use this.
- * @param {any} message - the derived tool-result message (may be undefined).
+ * Structural check: the event is a replacement (its single `sourceEventSeqs`
+ * entry is an EARLIER tool/result) AND its text carries the marker. Tool
+ * output that merely quotes a marker has no such source link, so it stays
+ * visible and maskable (B2/S4). Old sessions used the same prune protocol, so
+ * they pass too; the legacy `source: cognitex` message tag is still accepted.
+ * Without an event/session only the legacy tag applies, never text alone.
+ * @param {any[]} blocks @param {any} [event] @param {any} [session]
  */
-export function isMaskedMessage(message) {
+export function isMasked(blocks, event, session) {
+  if (event?.data?.message?.source?.kind === 'cognitex') return true
+  if (event === undefined || session === undefined) return false
+  const src = event.sourceEventSeqs
+  if (!Array.isArray(src) || src.length !== 1 || !(src[0] < event.seq)) return false
+  if (session.eventAt(src[0])?.type !== 'tool/result') return false
+  return hasMarkerText(blocks)
+}
+
+/** `isMasked` for a derived message plus its event. */
+export function isMaskedMessage(message, event, session) {
   if (message?.source?.kind === 'cognitex') return true
-  return isMasked(message?.content)
+  return isMasked(message?.content, event, session)
 }
 
 /**
- * T4: the recall ids still live on the surface — i.e. the original seqs of the
- * results that are currently masked. Each masked result stands in as a
- * replacement whose marker cites its original seq, and `recall_output` restores
- * from there. Scanning the surface therefore yields exactly the ids the model
- * can still rehydrate. Oldest first, capped at `max`.
+ * T4: the recall ids still live on the surface — the ids cited by markers on
+ * genuine replacement results (structural check, see `isMasked`). Oldest
+ * first, capped at `max`.
  * @param {any} session - `{ surface: { nodes }, eventAt(seq), deriveEventMessage(event) }`.
  * @param {{ max?: number }} [options]
  * @returns {string[]} recall ids (original seqs) as strings.
@@ -117,20 +128,17 @@ export function isMaskedMessage(message) {
 export function liveRecallIds(session, { max = 10 } = {}) {
   const ids = []
   const seen = new Set()
-  // Full-marker pattern (same shape isMasked uses), not the bare
-  // `Call recall_output with id "N"` phrase: a model quoting the phrase in
-  // ordinary prose must not inflate the live-ids list (REVIEW-2026-12-16 B11).
+  // Line-start anchored: a prose quote of the phrase does not match (B11).
   const markerRe = /^\[(?:smart-compaction|cognitex): [^\]]*Call recall_output with id "(\d+)"/m
   for (const nodeSeq of session.surface.nodes) {
     const event = session.eventAt(nodeSeq)
     if (event?.type !== 'tool/result') continue
     const message = session.deriveEventMessage(event)
-    if (!message || !Array.isArray(message.content)) continue
+    if (!message || !Array.isArray(message.content) || !isMaskedMessage(message, event, session)) continue
     for (const block of message.content) {
       if (block?.type !== 'text' || typeof block.text !== 'string') continue
       const match = markerRe.exec(block.text)
       if (!match || seen.has(match[1])) continue
-      // Line-start anchor (markerRe) keeps mid-sentence prose quotes out; a preview may precede the marker.
       seen.add(match[1])
       ids.push(match[1])
       if (ids.length >= max) return ids
@@ -185,7 +193,7 @@ export function staleToolResults(session, {
     }
     if (event.type !== 'tool/result') continue
     const message = session.deriveEventMessage(event)
-    if (!message || !Array.isArray(message.content) || isMaskedMessage(message)) continue
+    if (!message || !Array.isArray(message.content) || isMaskedMessage(message, event, session)) continue
     const name = toolNameForCalls(calls, message)
     if (name !== undefined && excluded.has(name)) continue
     // T6: a recalled-often class is kept visible longer (its age gate is raised).
@@ -296,7 +304,7 @@ export function curateCandidates(session, ids, { minChars = 0 } = {}) {
       skipped.push({ id, reason: 'not a restorable tool result' })
       continue
     }
-    if (isMaskedMessage(message)) {
+    if (isMaskedMessage(message, event, session)) {
       skipped.push({ id, reason: 'already hidden' })
       continue
     }

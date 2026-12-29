@@ -49,6 +49,11 @@ export function noteStep(session, step) {
   if (lastStep.size > LAST_STEP_MAX) lastStep.delete(lastStep.keys().next().value)
 }
 
+/** The last step `noteStep` saw for this session (undefined before the first). */
+export function stepOf(session) {
+  return lastStep.get(session?.id)
+}
+
 /**
  * Pure formatter. `data.before` / `data.after` (texts) are replaced by their
  * sha256 + char length; everything else is copied through as-is.
