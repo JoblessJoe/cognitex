@@ -15,6 +15,11 @@
  * are COPY-ONLY. Everything else stays byte-identical to the core text.
  */
 
+import { record, sha256 } from './ledger.js'
+
+/** Name of the instruction variant this plugin sends instead of the core one. */
+export const TERSE_VARIANT = 'terse-v1'
+
 /** Marker that identifies the core instruction as the final user message. */
 export const CORE_INSTRUCTION_MARKER = 'You are now acting as a compaction engine for this AI coding assistant.'
 
@@ -109,7 +114,18 @@ export function installTerseSummarizer(ctx, enabled = true) {
   const original = llm.stream.bind(llm)
   llm.stream = options => {
     if (state.enabled) noteCompactionRequest(options)
-    return original(state.enabled ? swapTerseInstruction(options) : options)
+    const out = state.enabled ? swapTerseInstruction(options) : options
+    if (options?.purpose === 'compaction') {
+      // Every compaction request is ledgered: swapped (with the hash of the
+      // instruction actually sent), left alone because the marker no longer
+      // matches, or left alone because the swap is switched off.
+      const reason = !state.enabled ? 'disabled' : out !== options ? 'swapped' : 'marker-unmatched'
+      record(null, 'terse-swap', {
+        reason, variant: reason === 'swapped' ? TERSE_VARIANT : 'core',
+        ...(reason === 'swapped' ? { instructionSha256: sha256(TERSE_COMPACTION_INSTRUCTION), instructionChars: TERSE_COMPACTION_INSTRUCTION.length } : {}),
+      })
+    }
+    return original(out)
   }
   return true
 }

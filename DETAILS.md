@@ -407,3 +407,26 @@ model/summarizer-side issue, not something `compact_now` itself controls.
 MIT
 
 > **中文简介** · DeepSeek Harness (dsh) 插件：让模型自己决定**何时**压缩上下文，而不是在任务中途被固定的 token 阈值打断。提供 `compact_now`（在安全时机压缩，回合中途也可用）和 `context_status`（对照会话实际的上下文窗口显示真实 token 用量）；某个待办事项完成且上下文已用过半时，也会自动压缩。无需配置，不改动 dsh 核心。<br>安装：`npx @deepseek-ai/dsh plugin --profile web add smart-compaction`（web 配置实时加载，无需重启）
+
+## Intervention ledger (nothing is silent)
+
+Every change the plugin makes, skips or fails at leaves one `cognitex/intervention` record:
+`kind` (mask, curate, outdated-read, bash-cap, nudge, loop-guard, anchor, anchor-survival, compaction,
+compaction-summary, engine-tune, reply-cap, terse-swap, attribution, notice, canary, error, ...), `step`,
+`reason` code, `tokensBefore/After` where known, sha256 of before/after text, plugin `version`, and the
+`callId` of the tool result a block was appended to. Plugin-authored text that is appended to a result
+(nudge, loop warn, anchor, notices) is also stored verbatim in the entry's `text`.
+
+- **Where:** dsh's durable session log as an ignorable `plugin:cognitex/intervention` event (when the
+  host's `dsh-session` exports `appendPluginRecord`); otherwise, or if that append throws, an append-only
+  `~/.dsh/cognitex/ledger/<session-id>.jsonl` (file 0600, dir 0700; process-level events in `_global.jsonl`).
+- **Errors:** every `catch` records `kind: "error"` and carries on. Identical repeated errors are written
+  the 1st-3rd time, then at 10/100/1000 with a `repeats` count. `test.js` fails if a `catch` has no `record(`
+  call or `// ledger-exempt: reason` (`client.js`, browser code, is out of scope).
+- **Notices:** queued, delivered and dropped notices are all ledgered; a delivered block says how many were
+  dropped past the 5-per-session cap, and notices still queued when the agent goes idle are ledgered then.
+- **Bash cap:** the full output is kept at `~/.dsh/cognitex/outputs/<session>/<callId>.txt` (dir 0700, file
+  0600, never overwritten) for 30 days (same as anchors); the ledger entry has path, size and sha256.
+- `COGNITEX_HOME` moves the whole `~/.dsh/cognitex` tree (tests, sandboxes).
+- Text-block provenance: dsh accepts extra fields on text blocks, but they would reach provider adapters
+  unvetted, so provenance stays the visible text prefix plus the ledger entry keyed by `callId`.

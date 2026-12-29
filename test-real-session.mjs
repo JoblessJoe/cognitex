@@ -6,6 +6,11 @@ import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { maskResults } from './mask.js'
 import { labelSurfaceInjections } from './attribution.js'
+import { mkdtempSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+process.env.COGNITEX_HOME = mkdtempSync(join(tmpdir(), 'cognitex-real-'))
+const ledger = await import('./ledger.js')
 
 const SRC = process.env.DSH_SRC ?? process.env.DSH_SRC
 const imp = p => import(pathToFileURL(`${SRC}/packages/${p}/src/index.ts`).href)
@@ -21,11 +26,17 @@ const session = ctx.sessions.create(sess.SessionId('real-test'), { meta: { cwd: 
 
 const user = (text, kind = 'user') => llm.createUserMessage({ content: [{ type: 'text', text }], source: { kind } })
 session.append('turn/start', { turn: 1 })
+// The ledger's session-log backend: dsh's own appendPluginRecord, used between a tool call and its result.
+const { appendPluginRecord } = await imp('core/session')
+ledger.setAppender(appendPluginRecord)
 session.append('user/message', user('do the task'), { surfaceOp: 'append' })
 session.append('user/message', user('This is an automatically generated checkpoint', 'compact-checkpoint'), { surfaceOp: 'append' })
 session.append('step/start', { turn: 1, step: 1 })
 session.append('assistant/message', { turn: 1, step: 1, message: llm.createAssistantMessage({ content: [{ type: 'tool-call', id: 'call_1', name: 'bash', arguments: '{}' }], source: { kind: 'model' } }) }, { surfaceOp: 'append' })
 session.append('tool/call', { turn: 1, step: 1, callId: 'call_1', name: 'bash', arguments: '{}' })
+assert.equal(ledger.record(session, 'nudge', { reason: 'real-session', callId: 'call_1', text: 'hi' }), true)
+assert.ok(session.snapshotEvents().some(e => e.type === 'plugin:cognitex/intervention' && e.ignorable === true && e.data.callId === 'call_1'), 'ledger entry is a durable ignorable plugin record in the real log')
+assert.ok(!existsSync(ledger.ledgerPath('real-test')), 'real backend used: no JSONL fallback file')
 session.append('tool/result', { turn: 1, step: 1, message: llm.createToolResultMessage({ callId: 'call_1', content: [{ type: 'text', text: 'x'.repeat(5000) }], isError: false }) }, { surfaceOp: 'append', sourceEventSeqs: [session.snapshotEvents().length - 1] })
 session.append('step/end', { turn: 1, step: 1 })
 session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -55,4 +66,5 @@ const { sessionFormatCatalog } = await imp('session/session-format-catalog')
 const header = sessionFormatCatalog.encodeCurrentHeader(session.header, session.inheritedEventCount)
 const events = session.snapshotEvents().map(e => sessionFormatCatalog.encodeCurrentEvent(e))
 fmt.assertReleasedV4Relationships({ header, events }, new Set(fmt.RELEASED_V3_EVENT_TYPES))
-console.log('real-session: mask + attribution leave a valid dsh log')
+// 4. masking left a ledgered trail (maskResults itself records only errors; index.js ledgers batches).
+console.log('real-session: mask + attribution + ledger plugin record leave a valid dsh log')

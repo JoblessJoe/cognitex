@@ -2263,3 +2263,95 @@ console.log('anchor research-gap tests ok')
   assert.ok(!existsSync(old) && existsSync(path), 'only the >30d file is reaped')
   console.log('bash output retention ok')
 }
+
+// Terse swap, notices, loop guard: nothing silent.
+{
+  const { installTerseSummarizer: install, TERSE_COMPACTION_INSTRUCTION: TERSE, CORE_INSTRUCTION_MARKER: MARK, TERSE_VARIANT } = await import('./terse-summary.js')
+  const { sha256, ledgerPath } = await import('./ledger.js')
+  const calls = []
+  const llm = { stream: o => { calls.push(o); return (async function* () {})() } }
+  install({ get: () => llm }, true)
+  const core = { purpose: 'compaction', messages: [{ role: 'user', content: [{ type: 'text', text: `${MARK} blah` }] }] }
+  llm.stream(core)
+  const rows = readFileSync(ledgerPath(null), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.kind === 'terse-swap')
+  assert.equal(rows.at(-1).reason, 'swapped'); assert.equal(rows.at(-1).variant, TERSE_VARIANT); assert.equal(rows.at(-1).instructionSha256, sha256(TERSE))
+  llm.stream({ purpose: 'compaction', messages: [{ role: 'user', content: 'reworded by core' }] })
+  const rows2 = readFileSync(ledgerPath(null), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.kind === 'terse-swap')
+  assert.equal(rows2.at(-1).reason, 'marker-unmatched', 'a missed swap is ledgered too')
+  console.log('terse ledger ok')
+}
+{
+  const { queueNotice, takeNotices } = await import('./index.js')
+  const { ledgerPath } = await import('./ledger.js')
+  const sess = { id: 'notice-ledger' }
+  for (let i = 0; i < 8; i += 1) queueNotice(sess, `cognitex: n${i}`)
+  const text = takeNotices(sess)
+  assert.ok(text.includes('+3 more notices dropped'), 'delivered block says how many were dropped')
+  const rows = readFileSync(ledgerPath('notice-ledger'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.kind === 'notice')
+  assert.equal(rows.filter(r => r.reason === 'queued').length, 5)
+  assert.equal(rows.filter(r => r.reason === 'dropped-queue-full').length, 3, 'every dropped notice is ledgered with its text')
+  console.log('notice ledger ok')
+}
+{
+  const { createGuardRegistry, apply } = await import('./loop-guard.js')
+  const { ledgerPath } = await import('./ledger.js')
+  const handlers = {}
+  const ctx = { on: (ev, fn) => { (handlers[ev] ??= []).push(fn) } }
+  apply(ctx, { warnOn: 2, denyOn: 3 }, createGuardRegistry())
+  const session = { id: 'lg-ledger' }; const agent = { session }
+  const exec = n => ({ agent, name: 'grep', arguments: { q: 'same' }, callId: `c${n}` })
+  let verdict
+  for (let n = 1; n <= 4; n += 1) verdict = await handlers['tools/pre-execute'][0](exec(n), async () => ({ kind: 'accept' }))
+  assert.equal(verdict.kind, 'deny')
+  const rows = readFileSync(ledgerPath('lg-ledger'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.kind === 'loop-guard')
+  assert.ok(rows.some(r => r.reason === 'deny' && r.callId), 'deny is ledgered with the call id')
+  console.log('loop-guard ledger ok')
+}
+
+// apply() wiring: the plugin's listeners leave ledger entries (mask/curate paths are covered by unit tests above).
+{
+  const { apply, queueNotice } = await import('./index.js')
+  const { ledgerPath } = await import('./ledger.js')
+  const handlers = {}
+  const self = {
+    on(event, fn) { (handlers[event] ??= []).push(fn) },
+    get: () => undefined,
+    inject: () => {},
+    tools: { register() {} },
+    logger: { info() {}, warn() {} },
+    plugin(spec) { spec.apply(self); return { dispose() {} } },
+  }
+  const anchorDir = mkdtempSync(join(tmpdir(), 'cognitex-wire-'))
+  apply(self, { anchor: { dir: anchorDir }, loopGuard: false, attribution: false })
+  const chain = (list, args, fallback) => {
+    const go = i => i >= list.length ? Promise.resolve(fallback) : list[i](...args, () => go(i + 1))
+    return go(0)
+  }
+  const userMsg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'build the thing' }] }
+  const events = [{ seq: 0, type: 'user/message', data: userMsg }]
+  const session = { id: 'wire-sess', surface: { nodes: [0] }, eventAt: s => events[s], deriveEventMessage: e => e.data, header: {} }
+  const agent = { session }
+  const rows = () => readFileSync(ledgerPath('wire-sess'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+
+  await chain(handlers['agent/pre-step'], [{ agent, messages: [userMsg], step: 1, signal: undefined }], { kind: 'enter', messages: [userMsg] })
+  assert.ok(rows().some(r => r.kind === 'anchor' && r.reason === 'scaffold' && r.afterSha256), 'anchor scaffold ledgered')
+
+  queueNotice(session, 'cognitex: something to see')
+  for (const h of handlers['agent/status']) await h({ status: 'idle', agent }, async () => {})
+  assert.ok(rows().some(r => r.kind === 'notice' && r.reason === 'undelivered-at-idle'), 'idle flushes pending notices to the ledger')
+  assert.ok(rows().some(r => r.kind === 'safe-point' && r.reason === 'agent-idle'))
+
+  const big = 'y'.repeat(20000)
+  const out = await chain(handlers['tools/post-execute'], [{ agent, name: 'bash', callId: 'w1', arguments: {} }, { content: [{ type: 'text', text: big }] }], { kind: 'accept', content: [{ type: 'text', text: big }] })
+  assert.ok(out.content.some(b => b.text.includes('something to see')), 'queued notice still reaches the model')
+  const r = rows()
+  assert.ok(r.some(e => e.kind === 'bash-cap' && e.callId === 'w1' && e.fullOutputPath), 'bash cap ledgered with output path')
+  assert.ok(r.some(e => e.kind === 'notice' && e.reason === 'delivered' && e.callId === 'w1'), 'notice delivery ledgered with call id')
+
+  // periodic anchor append is its own ledgered block with the call id
+  await chain(handlers['agent/pre-step'], [{ agent, messages: [], step: 15, signal: undefined }], { kind: 'enter', messages: [] })
+  const out2 = await chain(handlers['tools/post-execute'], [{ agent, name: 'read', callId: 'w2', arguments: {} }, { content: [{ type: 'text', text: 'small' }] }], { kind: 'accept', content: [{ type: 'text', text: 'small' }] })
+  assert.ok(out2.content.length > 1, 'anchor periodic block appended')
+  assert.ok(rows().some(e => e.kind === 'anchor' && e.reason === 'inject-periodic' && e.callId === 'w2' && e.text), 'periodic injection ledgered with call id + text')
+  console.log('apply() wiring ledger ok')
+}
