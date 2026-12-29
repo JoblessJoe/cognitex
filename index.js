@@ -17,13 +17,8 @@
 
 import { existsSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-<<<<<<< HEAD
-import { randomBytes } from 'node:crypto'
-import { join, dirname } from 'node:path'
-=======
 import { fileURLToPath } from 'node:url'
 import { join, dirname, isAbsolute, relative, resolve } from 'node:path'
->>>>>>> worktree-agent-a9ba7adf9cd92036a
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
@@ -48,17 +43,9 @@ import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints
 import { parseSeq, recallToolOutput } from './recall.js'
 import { NUDGE_DEFAULTS, nextNudge } from './nudge.js'
 import { labelMessage, labelSurfaceInjections, needsNoticeLabel } from './attribution.js'
-<<<<<<< HEAD
-import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
-import { cognitexHome, errData, noteStep, record, sha256, stepOf } from './ledger.js'
-=======
 import { expireBusy, poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
-import { cognitexHome, errData, noteStep, record, sha256 } from './ledger.js'
-<<<<<<< HEAD
->>>>>>> worktree-agent-a2318c7d0dd55d6f2
-=======
+import { cognitexHome, errData, noteStep, record, sha256, stepOf } from './ledger.js'
 import { appendSafe, assertOwnedPlain, ensureDir, writeFileSafe } from './safefs.js'
->>>>>>> worktree-agent-a9ba7adf9cd92036a
 
 export const name = 'tool-compact-now'
 // `compaction` deliberately NOT in `inject`: that would make this plugin's
@@ -312,26 +299,16 @@ export function loadCompactionCounts(path = compactionCountsPath()) {
  * @param {string} [path]
  * @returns {boolean} whether the write succeeded.
  */
-<<<<<<< HEAD
-export function saveCompactionCounts(counts, path = COMPACTION_COUNTS_FILE) {
-  const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+export function saveCompactionCounts(counts, path = compactionCountsPath()) {
   try {
-    mkdirSync(dirname(path), { recursive: true })
-    // Merge-on-save: another process may have bumped other sessions since we
-    // loaded. Per id the larger count wins (counts only ever grow).
-    // File-only ids go first (oldest), so ours keep their recency order and the cap trims LRU.
+    // Merge-on-save: another process may have bumped other sessions since we loaded.
+    // Per id the larger count wins; file-only ids go first (oldest) so the cap trims LRU.
     const merged = loadCompactionCounts(path)
     for (const [id, n] of counts) { const f = merged.get(id) ?? 0; merged.delete(id); merged.set(id, Math.max(n, f)) }
     while (merged.size > COMPACTION_COUNT_MAX_SESSIONS) merged.delete(merged.keys().next().value)
     counts.clear()
     for (const [id, n] of merged) counts.set(id, n)
-    writeFileSync(tmp, JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }), 'utf8')
-    renameSync(tmp, path)
-=======
-export function saveCompactionCounts(counts, path = compactionCountsPath()) {
-  try {
     writeFileSafe(path, JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }))
->>>>>>> worktree-agent-a9ba7adf9cd92036a
     return true
   } catch (error) {
     record(null, 'error', errData('saveCompactionCounts', error, { path }))

@@ -831,14 +831,14 @@ async function main() {
     assert.equal(capBashDecision(exec, {}, noContent, opts), noContent, 'undefined content: untouched, no throw')
     const strContent = { kind: 'accept', content: 'not an array' }
     assert.equal(capBashDecision(exec, { content: 'not an array' }, strContent, opts), strContent, 'non-array content: untouched, no throw')
-    // Not a bash tool, not an accept, or an error result: untouched.
+    // Not a bash tool or not an accept: untouched. An isError result is capped too.
     const other = { kind: 'accept', content: [{ type: 'text', text: big }] }
     assert.equal(capBashDecision({ name: 'read', callId: 'c2' }, result, other, opts), other, 'non-bash tool: untouched')
     const notAccept = { kind: 'reject', content: [{ type: 'text', text: big }] }
     assert.equal(capBashDecision(exec, result, notAccept, opts), notAccept, 'non-accept decision: untouched')
     const errResult = { isError: true, content: [{ type: 'text', text: big }] }
     const errAccept = { kind: 'accept', content: [{ type: 'text', text: big }] }
-    assert.equal(capBashDecision(exec, errResult, errAccept, opts), errAccept, 'error result: untouched')
+    assert.notEqual(capBashDecision(exec, errResult, errAccept, opts), errAccept, 'isError result is capped too (WS-F: failed output is often the largest)')
     // Small text under the cap: untouched.
     const small = { kind: 'accept', content: [{ type: 'text', text: 'tiny' }] }
     assert.equal(capBashDecision(exec, { content: [{ type: 'text', text: 'tiny' }] }, small, opts), small, 'small result: untouched')
@@ -2407,6 +2407,9 @@ console.log('anchor research-gap tests ok')
   const past = new Date(Date.now() - 3 * 86_400_000); utimesSync(old, past, past)
   assert.equal(reapAnchorFiles(dir, { maxAgeMs: 2 * 86_400_000 }), 1, 'retain window honoured')
   console.log('workstream B anchor ok')
+}
+
+
 // loop-guard fixes (workstream C): bash classification, per-call warns, quoted
 // whitespace, masked-output deny text, shared mutating-tool list.
 {
@@ -2483,6 +2486,9 @@ console.log('anchor research-gap tests ok')
     assert.equal(none.content.length, 1, 'no warn leaks onto an unrelated call')
   }
   console.log('loop-guard workstream C ok')
+}
+
+
 // ---- workstream D: masking / recall / adaptive ----------------------------
 // B2/S4: tool output that merely contains a marker is NOT masked; only a real replacement is.
 {
@@ -2553,6 +2559,9 @@ console.log('anchor research-gap tests ok')
   const s2 = makeLiveSession([call('a', 'read', 'src/a.js'), res('a', lines(40)), call('b', 'read', './src//a.js'), res('b', lines(40))])
   assert.equal(sup(s2, { minChars: 100, isMasked }).length, 1, 'no cwd: ./ and // normalised')
   console.log('D: path normalisation ok')
+}
+
+
 // ---- Workstream E: compaction cooldown, ghost busy, LRU, merge-on-save, terse restore ----
 {
   const { createCompactionGate, ABSOLUTE_BACKSTOP_RATIO } = await import('./safe-point.js')
@@ -2646,6 +2655,9 @@ console.log('anchor research-gap tests ok')
   l2.stream({ purpose: 'compaction', messages: [{ role: 'user', content: 'something else' }] })
   assert.equal(cs().unmatched, before.unmatched + 1)
   console.log('E terse install/uninstall ok')
+}
+
+
 // ---- workstream F: files, config, compatibility ---------------------------
 {
   const { mkdtempSync: mk, symlinkSync, lstatSync, writeFileSync: wf, readFileSync: rf, existsSync: ex, mkdirSync: md } = await import('node:fs')
@@ -2737,3 +2749,4 @@ console.log('anchor research-gap tests ok')
   assert.ok(g.some(r => r.kind === 'compat' && r.reason === 'dsh-version-untested'), 'gate ledgered')
   console.log('workstream F ok')
 }
+

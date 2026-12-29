@@ -25,12 +25,8 @@
  * Pure helpers only; index.js wires them to the session hooks and the file.
  */
 
-<<<<<<< HEAD
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, chmodSync } from 'node:fs'
-=======
 import { readFileSync } from 'node:fs'
 import { writeFileSafe } from './safefs.js'
->>>>>>> worktree-agent-a9ba7adf9cd92036a
 import { dirname, join } from 'node:path'
 import { record, errData } from './ledger.js'
 
@@ -429,14 +425,7 @@ function oneLine(text, max) {
  */
 export function writeAnchorFile(path, text) {
   try {
-<<<<<<< HEAD
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    chmodSync(dirname(path), 0o700)
-    writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 })
-    renameSync(tmp, path)
-=======
     writeFileSafe(path, text)
->>>>>>> worktree-agent-a9ba7adf9cd92036a
     return true
   } catch (error) {
     record(null, 'error', errData('writeAnchorFile', error, { path }))

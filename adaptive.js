@@ -18,16 +18,9 @@
  * heuristic.
  */
 
-<<<<<<< HEAD
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { homedir } from 'node:os'
-import { randomBytes } from 'node:crypto'
-=======
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileSafe, cognitexHome } from './safefs.js'
->>>>>>> worktree-agent-a9ba7adf9cd92036a
 import { record, errData } from './ledger.js'
 
 /** Minimum class samples before we trust the signal for that class. */
@@ -181,10 +174,6 @@ export function saveRecallLogSnapshot(entries, path = recallLogStorePath()) {
     out.push({ seq: e.seq, name: e.name, count: e.count ?? 0, masked: e.masked !== false, ...(session ? { session } : {}), ...extraOf(e) })
     if (out.length >= RECALL_LOG_SNAPSHOT_MAX) break
   }
-<<<<<<< HEAD
-  const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-=======
->>>>>>> worktree-agent-a9ba7adf9cd92036a
   try {
     writeFileSafe(path, JSON.stringify({ version: 1, entries: out }))
     return true
