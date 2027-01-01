@@ -23,7 +23,7 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - name: Install dsh ${{ matrix.dsh }}
-        run: npm install --no-save --no-audit --no-fund @deepseek-ai/dsh-compaction@${{ matrix.dsh }} @deepseek-ai/dsh-llm@${{ matrix.dsh }} @deepseek-ai/dsh-tools@${{ matrix.dsh }}
+        run: npm install --no-save --no-audit --no-fund --force @deepseek-ai/dsh-compaction@${{ matrix.dsh }} @deepseek-ai/dsh-llm@${{ matrix.dsh }} @deepseek-ai/dsh-tools@${{ matrix.dsh }}
       - run: npm test
 
   # Real dsh Session + format validator. Needs the dsh source checkout; runs only when the
