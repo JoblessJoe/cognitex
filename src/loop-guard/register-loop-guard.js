@@ -1,6 +1,7 @@
 import { errData, record } from '../infra/ledger.js'
 import { queueNotice } from '../state/operator-notices.js'
-import { apply as applyLoopGuard, createGuardRegistry } from './loop-guard.js'
+import { applyLoopGuard } from './loop-guard-hooks.js'
+import { createGuardRegistry } from './guard-registry.js'
 
 // Loop-guard state (strikes, dead keys), module-scoped so a settings remount keeps it.
 const guardRegistry = createGuardRegistry()

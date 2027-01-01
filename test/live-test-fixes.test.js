@@ -5,7 +5,7 @@ import { absorbUsageDrop } from '../src/anchor/anchor-state.js'
 
 // live-test fixes: recall schema declares total/offset; bash description ignored by loop guard
 {
-  const { createLoopGuard } = await import('../src/loop-guard/loop-guard.js')
+  const { createLoopGuard } = await import('../src/loop-guard/loop-guard-core.js')
   const g = createLoopGuard()
   const r = [1, 2, 3].map(i => g.observe('bash', { command: 'cat status.txt', description: `poll ${i}` }).action)
   assert.deepEqual(r, ['allow', 'warn', 'deny'], 'bash description must not defeat loop detection')
