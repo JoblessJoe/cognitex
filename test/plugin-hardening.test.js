@@ -7,6 +7,8 @@ import { join, dirname } from 'node:path'
 import { compileBashCapPattern } from '../src/config/config-parsers.js'
 import { traceTarget } from '../src/debug/trace.js'
 import { checkDshCompat, setDshVersionForTest } from '../src/compat/dsh-compat.js'
+import { saveFullOutput } from '../src/bash-output/full-output-store.js'
+import { capBashDecision } from '../src/bash-output/cap-bash-decision.js'
 
 // ---- workstream F: files, config, compatibility ---------------------------
 {
@@ -40,21 +42,21 @@ import { checkDshCompat, setDshVersionForTest } from '../src/compat/dsh-compat.j
 
   // output size + session caps, modes
   const s = { id: 'f-cap' }
-  const saved = idx.saveFullOutput(s, 'c1', 'A'.repeat(1000) + 'TAILMARK', { maxBytes: 100 })
+  const saved = saveFullOutput(s, 'c1', 'A'.repeat(1000) + 'TAILMARK', { maxBytes: 100 })
   assert.equal(saved.truncated, true); assert.ok(saved.bytes <= 200)
   assert.ok(rf(saved.path, 'utf8').endsWith('TAILMARK'), 'tail kept')
   assert.equal(mode(saved.path), 0o600); assert.equal(mode(dirname(saved.path)), 0o700)
   const q = { id: 'f-quota' }
-  assert.ok(idx.saveFullOutput(q, 'a', 'x'.repeat(150), { maxBytes: 1000, sessionMaxBytes: 200 }))
-  assert.equal(idx.saveFullOutput(q, 'b', 'y'.repeat(150), { maxBytes: 1000, sessionMaxBytes: 200 }), undefined, 'session quota stops saving')
+  assert.ok(saveFullOutput(q, 'a', 'x'.repeat(150), { maxBytes: 1000, sessionMaxBytes: 200 }))
+  assert.equal(saveFullOutput(q, 'b', 'y'.repeat(150), { maxBytes: 1000, sessionMaxBytes: 200 }), undefined, 'session quota stops saving')
   const rows = rf(ledgerPath('f-quota'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
   assert.ok(rows.some(r => r.reason === 'full-output-session-quota'), 'quota ledgered')
   // symlinked session output dir refused
   md(join(COGNITEX_TEST_HOME, 'outputs'), { recursive: true })
   symlinkSync(root, join(COGNITEX_TEST_HOME, 'outputs', 'f-link'))
-  assert.equal(idx.saveFullOutput({ id: 'f-link' }, 'c', 'zzz'), undefined, 'symlinked outputs dir refused')
+  assert.equal(saveFullOutput({ id: 'f-link' }, 'c', 'zzz'), undefined, 'symlinked outputs dir refused')
   // legacy /tmp dir not written
-  idx.saveFullOutput({ id: 'f-legacy' }, 'f-legacy-zzz', 'q')
+  saveFullOutput({ id: 'f-legacy' }, 'f-legacy-zzz', 'q')
   assert.ok(!ex(join(tmpdir(), 'cognitex-output', 'f-legacy-zzz.txt')) && !ex(join(tmpdir(), 'cognitex-output', 'f-legacy', 'f-legacy-zzz.txt')), 'legacy /tmp dir not written')
 
   // bad regex falls back
@@ -67,7 +69,7 @@ import { checkDshCompat, setDshVersionForTest } from '../src/compat/dsh-compat.j
 
   // isError bash results are capped too
   const big = 'e'.repeat(20000)
-  const out = idx.capBashDecision({ name: 'bash', callId: 'ie', agent: { session: { id: 'f-err' } } }, { isError: true, content: [{ type: 'text', text: big }] }, { kind: 'accept', content: [{ type: 'text', text: big }] }, { maxChars: 2000, mode: 'head-tail' })
+  const out = capBashDecision({ name: 'bash', callId: 'ie', agent: { session: { id: 'f-err' } } }, { isError: true, content: [{ type: 'text', text: big }] }, { kind: 'accept', content: [{ type: 'text', text: big }] }, { maxChars: 2000, mode: 'head-tail' })
   assert.ok(out.content[0].text.length < 5000, 'isError result capped')
 
   // marker no longer claims sandbox /tmp

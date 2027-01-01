@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 // canary: the deprecated agent/request hook dying silently (dsh does not error
 // on listeners for removed events) must produce ONE warning, not silence.
 {
-  const { createCapCanary } = await import('../index.js')
+  const { createCapCanary } = await import('../src/reply-cap/cap-canary.js')
   let warnings = 0
   const canary = createCapCanary({ threshold: 3, warn: () => { warnings += 1 } })
   canary.noteStep(); canary.noteStep()

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 
 // B2: goalSurvivedOnSurface must not count our own anchor injections.
 {
-  const { goalSurvivedOnSurface } = await import('../index.js')
+  const { goalSurvivedOnSurface } = await import('../src/anchor/anchor-survival.js')
   const { ANCHOR_NOTICE } = await import('../src/anchor/anchor.js')
   const anchorMsg = text => ({
     type: 'user/message',
@@ -50,7 +50,7 @@ import assert from 'node:assert/strict'
 // F3: latestSummaryText finds the <compacted-summary> frame; checkSurvival
 // reports goal loss and lost recall ids.
 {
-  const { latestSummaryText, checkSurvival } = await import('../index.js')
+  const { latestSummaryText, checkSurvival } = await import('../src/anchor/anchor-survival.js')
   const summarySession = makeLiveSession([
     { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'checkpoint:\n\n<compacted-summary>\nGoal kept here. id "7" still matters.\n</compacted-summary>' }] } } },
   ])

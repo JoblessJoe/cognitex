@@ -1,7 +1,7 @@
 import './helpers/test-home.js'
 import assert from 'node:assert/strict'
 import { summarizeContextUsage } from '../src/context/context-usage.js'
-import { bigOutputsLine, contextStatusAction } from '../index.js'
+import { bigOutputsLine, contextStatusAction } from '../src/context/context-status-text.js'
 
 console.log('8) context_status: no projection state (service not mounted) -> unavailable...')
 assert.deepEqual(summarizeContextUsage(undefined), { available: false })

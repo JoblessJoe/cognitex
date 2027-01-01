@@ -57,6 +57,16 @@ import { queueNotice, deliverNotices, flushNoticesAtIdle } from './src/state/ope
 import { noteCompaction, compactionCountOf } from './src/state/compaction-counts.js'
 import { pressureStateOf, usageOf } from './src/state/pressure-state.js'
 import { recallLog, saveRecallLogSnapshotThrottled, recallLogEntries, pruneRecallLog, logCuratedMasks, RECALL_LOG_MAX_ENTRIES } from './src/state/recall-log.js'
+import { compactAgent, compactionFor } from './src/compaction/compact-agent.js'
+import { createCapCanary } from './src/reply-cap/cap-canary.js'
+import { reapAnchorFiles } from './src/anchor/anchor-reaper.js'
+import { anchorState, absorbUsageDrop } from './src/anchor/anchor-state.js'
+import { renderContextStatus, bigOutputsLine, contextStatusAction } from './src/context/context-status-text.js'
+import { busyOnModel } from './src/context/shared-pool.js'
+import { goalSurvivedOnSurface, latestSummaryText, checkSurvival } from './src/anchor/anchor-survival.js'
+import { rehydrationHint, compactionAnchorText } from './src/compaction/rehydration.js'
+import { capBashDecision } from './src/bash-output/cap-bash-decision.js'
+import { CURATE_MAX_IDS, splitCurateIds } from './src/masking/curate-ids.js'
 
 export const name = 'tool-compact-now'
 // `compaction` deliberately NOT in `inject`: that would make this plugin's
@@ -77,153 +87,10 @@ const DESCRIPTION =
   + 'file read, a subagent dispatch) and clearly will not fit in the room left, compact first. '
   + 'Call context_status first if unsure. It no-ops if there is not enough history to compact.'
 
-/**
- * Compact the largest safe span of `agent`'s history. Shared by the
- * `compact_now` tool and the automatic safe-point trigger.
- * @returns {Promise<{ compacted: false } | { compacted: true, shadowedCount: number, shadowedTokenCount: number }>}
- */
-async function compactAgent(ctx, compaction, agent, signal, window, cause = 'unknown') {
-  const session = agent.session
-  const usedBefore = usageOf(ctx, session).usedTokens ?? null
-  const range = selectCompactableRange(session, toolPairingBalancedBefore, retainFor(ctx, compaction, session, window))
-  if (range === null) {
-    record(session, 'compaction', { reason: 'no-compactable-range', cause, tokensBefore: usedBefore, compacted: false })
-    return { compacted: false }
-  }
-  try {
-    const result = await compactRange(compaction, agent, range, signal)
-    record(session, 'compaction', {
-      reason: result.compacted ? 'compacted' : 'nothing-compacted', cause, compacted: result.compacted === true,
-      tokensBefore: usedBefore, tokensAfter: usageOf(ctx, session).usedTokens ?? null,
-      range, shadowedCount: result.shadowedCount ?? null, shadowedTokenCount: result.shadowedTokenCount ?? null,
-    })
-    return result
-  } catch (error) {
-    record(session, 'error', errData('compactAgent', error, { cause, range }))
-    throw error
-  }
-}
-
-/**
- * The compaction service `agent` runs with. Simple profiles mount it on the
- * host plane next to this plugin; dsh-web-app presets mount a private one
- * inside an isolated group, reachable only through the preset registry.
- */
-function compactionFor(ctx, agent) {
-  return ctx.get('compaction') ?? ctx.get('agentPresets')?.serviceFor(agent, 'compaction')
-}
-
-/**
- * Verbatim tail to keep when compacting: the engine's own `retainRatio` (core
- * default 0.16) of the window, priced by the token meter, like core's own
- * selection. Empty (= keep only the last node) when anything is unknown.
- * `window` overrides the reported window (a chat's share of a shared pool).
- */
-function retainFor(ctx, compaction, session, sharedWindow) {
-  const log = reason => {
-    const msg = `cognitex: retainFor fell back to keep-last-node (${reason}); compaction will be more aggressive than retainRatio suggests`
-    const logger = ctx.logger?.warn ?? console.warn
-    logger.call(ctx.logger ?? console, msg)
-    record(session, 'compaction-fallback', { reason: 'retain-keep-last-node', detail: reason })
-    queueNotice(session, msg)
-  }
-  try {
-    const meter = ctx.get('tokenMeter')
-    const projections = ctx.get('sessionProjections')
-    const window = sharedWindow ?? (projections ? pressureStateOf(projections, session)?.contextWindow : undefined)
-    if (!meter || !window) {
-      log(!meter ? 'token meter unavailable' : 'context window unknown')
-      return {}
-    }
-    const ratio = typeof compaction?.config?.retainRatio === 'number' ? compaction.config.retainRatio : 0.16
-    const retainTokens = typeof compaction?.config?.retainTokens === 'number'
-      ? compaction.config.retainTokens
-      : Math.floor(window * ratio)
-    return { nodes: meter.measure(session).nodes, retainTokens }
-  } catch (err) {
-    record(session, 'error', errData('retainFor measurement', err))
-    log(`measurement failed: ${err?.message ?? err}`)
-    return {}
-  }
-}
 
 
 
-/**
- * Canary for the deprecated `agent/request` hook (BUGS.md 2026-12-10).
- *
- * The reply-reserve cap rides a hook dsh has deprecated with NO sanctioned
- * replacement for per-request control overrides — and dsh does not error on
- * listeners for removed events. If core ever drops the hook, the cap dies
- * silently and compaction-basic's trigger math silently changes (the
- * "~33% compaction" bug comes back with no signal). Every step issues
- * exactly one request, so `threshold` steps with zero hook fires means the
- * hook is dead: warn once. Pure; index.js wires the counters.
- * @param {{ threshold?: number, warn: () => void }} deps
- */
-export function createCapCanary({ threshold = 8, warn }) {
-  let steps = 0
-  let fires = 0
-  let warned = false
-  return {
-    noteStep() { steps += 1 },
-    noteFire() { fires += 1 },
-    /** @returns {boolean} true when the warning was just emitted. */
-    check() {
-      if (warned || steps < threshold || fires > 0) return false
-      warned = true
-      warn()
-      return true
-    },
-  }
-}
 
-/**
- * Reap anchor files for sessions closed longer than `maxAgeMs`. Every session
- * with the anchor enabled leaves a `~/.dsh/anchors/<session>.md` behind; without
- * this they accumulate forever (one small file per chat, thousands over a
- * lifetime). Same reaping pattern as `reapFullOutputDir` for capped bash
- * output: age on mtime, regular files only, never throw into boot. The anchor
- * is per-session state, so a file older than 30 days belongs to a session
- * that is gone or archived — nothing reads it back.
- * @param {string} dir anchor directory
- * @param {{ maxAgeMs?: number, now?: number }} [options]
- * @returns {number} files removed
- */
-export function reapAnchorFiles(dir, { maxAgeMs = ANCHOR_MAX_AGE_MS, now = Date.now() } = {}) {
-  let removed = 0
-  let entries
-  try {
-    entries = readdirSync(dir, { withFileTypes: true })
-  } catch (error) {
-    if (error?.code !== 'ENOENT') record(null, 'error', errData('reapAnchorFiles readdir', error, { dir }))
-    return 0 // no directory yet: nothing to reap
-  }
-  for (const entry of entries) {
-    // Anchor files (`<session>.md`) and orphaned atomic-write temp files
-    // (`<session>.md.tmp-<pid>`, left behind if a write crashed — B8).
-    if (!entry.isFile() || !(entry.name.endsWith('.md') || /\.md\.tmp-\d+$/.test(entry.name))) continue
-    const path = join(dir, entry.name)
-    let stat
-    try {
-      stat = statSync(path)
-    } catch (error) {
-      record(null, 'error', errData('reapAnchorFiles stat', error, { path }))
-      continue
-    }
-    if (now - stat.mtimeMs <= maxAgeMs) continue
-    try {
-      unlinkSync(path)
-      removed += 1
-    } catch (error) {
-      record(null, 'error', errData('reapAnchorFiles unlink', error, { path })) // not worth breaking boot over
-    }
-  }
-  return removed
-}
-
-/** Anchor files older than this are reaped at startup (30 days). */
-export const ANCHOR_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 /** Whether the startup sweep of ~/.dsh/anchors already ran this process. */
 let reapedAnchorDirs = false
 
@@ -305,7 +172,6 @@ export function apply(ctx, config = {}) {
 // policy survives a full process restart (F2).
 const chats = new Map() // session id -> { ref: WeakRef<agent>, busy, at: last event time (ms) }
 const compactionGate = createCompactionGate()
-const anchorState = new WeakMap() // agent -> { step, lastPercent, compactedFlag, goalFragment, stall, lastInjectStep, lastStallInject, lastCompleted }
 const warnedHeadroom = new WeakMap() // compaction service -> Set<contextWindow>
 const lastCompleted = new WeakMap() // agent -> last todo_write completed count
 const atSafePoint = new WeakSet() // agents with a pending safe boundary
@@ -1688,22 +1554,9 @@ function body(ctx, config) {
   }, { prepend: true })
 }
 
-/**
- * A usage drop caused by our own masking/curate is not a compaction: move the
- * anchor's last-seen percent down so the >15-point drop heuristic (anchorInjection)
- * does not read it as one (false anchor re-injection and a false "goal LOST" notice).
- */
-export function absorbUsageDrop(agent, percent) {
-  const st = anchorState.get(agent)
-  if (st && typeof percent === 'number') st.lastPercent = percent
-}
 
 /** A recall page is never smaller than this, even in a full window (it would be useless otherwise). */
 const RECALL_MIN_ROOM_CHARS = 2000
-/** How long a saved full bash output survives in $TMPDIR before it is reaped. */
-export const FULL_OUTPUT_MAX_AGE_MS = 48 * 60 * 60 * 1000
-/** Max recall ids a single `curate` call will process; extras are reported, not silently dropped. */
-export const CURATE_MAX_IDS = 20
 
 const RECALL_DESCRIPTION =
   'Get back the full original text of an older tool output that was hidden to save context. '
@@ -1746,153 +1599,11 @@ const CONTEXT_STATUS_DESCRIPTION =
   + 'point, or a reminder says so) — not at moderate usage; context is useful. Harmless to call anytime — read-only, never '
   + 'modifies the session.'
 
-export function renderContextStatus(value) {
-  if (!value.available) {
-    return 'Context usage isn\'t available on this profile (no token-meter service mounted).'
-  }
-  if (value.contextWindow === undefined) {
-    return `~${value.usedTokens} tokens used so far this session; context-window size isn't `
-      + 'known yet (no model request has completed yet).'
-  }
-  const note = value.estimated ? ' (estimated — no confirmed usage sample yet)' : ''
-  const head = `~${value.usedTokens.toLocaleString()} / ${value.contextWindow.toLocaleString()} tokens `
-    + `used (${value.percentUsed}%)${note}.`
-  const action = contextStatusAction(value)
-  const out = action ? `${head} ${action}` : head
-  const compactions = value.compactions ? ` ${value.compactions} compaction${value.compactions === 1 ? '' : 's'} so far this session.` : ''
-  return value.bigOutputs ? `${out}${compactions} ${value.bigOutputs}` : out + compactions
-}
-
-/**
- * True when some message on the surface still contains the goal fragment.
- * Skips the plugin's OWN anchor injections (`cognitex-anchor`) and compaction
- * checkpoints (`compact-checkpoint`): both contain or restate goal text by
- * construction, so counting them would make the survival check pass trivially
- * no matter how badly a summary paraphrased the goal (REVIEW-2026-12-16 B2).
- * @param {any} session
- * @param {string | null} fragment
- * @returns {boolean}
- */
-export function goalSurvivedOnSurface(session, fragment) {
-  if (!fragment) return true
-  const needle = fragment.toLowerCase()
-  for (const seq of session.surface.nodes) {
-    const event = session.eventAt(seq)
-    if (event === undefined) continue
-    const message = session.deriveEventMessage(event)
-    if (!message || !Array.isArray(message.content)) continue
-    const kind = message.source?.kind
-    if (kind === 'cognitex-anchor' || kind === 'compact-checkpoint') continue
-    const text = message.content
-      // Periodic/stall injections ride on tool results (no source kind of
-      // their own), so also skip blocks that ARE an anchor injection.
-      .filter(b => b?.type === 'text' && typeof b.text === 'string' && !b.text.startsWith(ANCHOR_NOTICE))
-      .map(b => b.text).join(' ').toLowerCase()
-    if (text.includes(needle)) return true
-  }
-  return false
-}
 
 
-/**
- * The chats that actually hold KV right now: busy, same provider+model.
- * The tight/pool-pressure math must use THIS list, never the display list
- * (`poolChats` includes idle self by design — REVIEW-2026-12-16 B5).
- * @param {{ id: string, busy: boolean, provider?: string, model?: string, usedTokens?: number }[]} chats
- * @param {{ provider?: string, model?: string }} target
- */
-export function busyOnModel(chats, target) {
-  return chats.filter(c => c.busy && c.provider === target?.provider && c.model === target?.model)
-}
 
 
-/**
- * The text of the most recent compaction summary still on the surface (the
- * `<compacted-summary>` … `</compacted-summary>` block core's summarizer
- * frames its output with), or undefined when none is present. Pure.
- * @param {any} session
- * @returns {string | undefined}
- */
-export function latestSummaryText(session) {
-  for (const seq of [...session.surface.nodes].reverse()) {
-    const event = session.eventAt(seq)
-    if (event === undefined) continue
-    const message = session.deriveEventMessage(event)
-    if (!message || !Array.isArray(message.content)) continue
-    const text = message.content
-      .filter(b => b?.type === 'text' && typeof b.text === 'string')
-      .map(b => b.text).join('\n')
-    const open = text.lastIndexOf('<compacted-summary>')
-    if (open === -1) continue
-    const close = text.indexOf('</compacted-summary>', open)
-    return close === -1 ? text.slice(open + '<compacted-summary>'.length) : text.slice(open + '<compacted-summary>'.length, close)
-  }
-  return undefined
-}
 
-/**
- * Survival check after a compaction (REVIEW-2026-12-16 F3): does the summary
- * still carry what must survive? Compaction summaries measurably drop task
- * constraints (arXiv 2610.31778: ~1/3 of rules gone after the FIRST summary,
- * growing with every compaction), and the goal fragment is the plugin's core
- * guarantee — so verify it, don't assume it. Pure; index.js wires the warn.
- *
- * The goal counts as SURVIVED when EITHER the summary still carries the
- * fragment OR any retained (non-checkpoint, non-anchor) message does: the
- * summary replaced the shadowed history, so it is exactly the thing worth
- * verifying. goalSurvivedOnSurface alone would over-report — it skips
- * compact-checkpoint messages by design (B2), so a PERFECT summary whose
- * shadowing removed the only other copy of the goal would still read as
- * "lost". Recall ids are checked against the summary text alone (the
- * rehydration hint in the anchor injection always re-lists live ids, so
- * nothing is ever truly unreachable). When no summary is found (compaction
- * flagged by the usage-drop heuristic but no frame on the surface), the goal
- * falls back to the retained-content check and the id check is skipped.
- * @param {{ session: any, fragment: string | null, liveIds: string[] }} input
- * @param {(session: any, fragment: string) => boolean} [survivedFn] - injectable for tests; defaults to goalSurvivedOnSurface.
- * @returns {{ ok: boolean, goalLost: boolean, idsLost: string[] }}
- */
-export function checkSurvival({ session, fragment, liveIds = [] }, survivedFn = goalSurvivedOnSurface) {
-  const summary = latestSummaryText(session)
-  const needle = (summary ?? '').toLowerCase()
-  let goalLost = false
-  if (fragment) {
-    const inSummary = summary !== undefined && needle.includes(fragment.toLowerCase())
-    goalLost = !inSummary && !survivedFn(session, fragment)
-  }
-  const idsLost = summary === undefined ? [] : liveIds.filter(id => !needle.includes(`id "${id}"`))
-  return { ok: !goalLost && idsLost.length === 0, goalLost, idsLost }
-}
-
-/** Names the biggest visible outputs so `curate` has ids to work with; '' when none are worth it. */
-export function bigOutputsLine(session, mask) {
-  if (mask === false) return undefined
-  const top = biggestVisible(session, { minChars: mask.minChars, neverMask: mask.neverMask })
-  if (top.length === 0) return undefined
-  return `Biggest visible outputs (curate ids): ${top.map(t => `${t.id} ${t.name ?? 'tool'} ~${t.tokens.toLocaleString()} tok`).join('; ')}.`
-}
-
-/**
- * T3: turn the numbers into ONE concrete next step, so the model never has to
- * guess what the percentage means for it. Uses the plugin's own knobs
- * (`safePointRatio`) and, when there is no safe point, the shared-pool pressure
- * that the plugin already budgets against.
- * @returns a short "Next: …" sentence, or '' when nothing actionable is known.
- */
-export function contextStatusAction(value) {
-  const ratio = value.safePointRatio
-  if (typeof ratio === 'number') {
-    if (value.percentUsed >= ratio * 100) {
-      return `Next: call compact_now — you are past the safe point (${value.percentUsed}% of window).`
-    }
-    return 'Next: you have room — finish the current step, then check again after a task boundary.'
-  }
-  if (value.poolTight) {
-    const others = value.poolOthers && value.poolOthers > 1 ? ` (${value.poolOthers - 1} other chat${value.poolOthers - 1 > 1 ? 's' : ''} sharing the pool)` : ''
-    return `Next: the shared KV pool is tight${others} — prefer curate on consumed outputs over growing context.`
-  }
-  return 'Next: you have room — finish the current step.'
-}
 
 /** Sum of `key` over `rows`. */
 function sumOf(rows, key) {
@@ -1908,71 +1619,7 @@ function afterStepsByNameFor(base, multiplier) {
   return out
 }
 
-/**
- * T4: the one-line rehydration hint appended to a successful compact_now
- * result. Lists the recall ids still live so the model knows what it can get
- * back; "nothing masked yet" when there are none.
- * @param {string[]|undefined} recallIds - live recall ids (oldest first, ≤20).
- */
-export function compactionAnchorText(file, recallIds) {
-  const base = renderAnchorInjection(file, { mode: 'compaction' })
-  return recallIds.length ? `${base} ${rehydrationHint(recallIds)}` : base
-}
 
-export function rehydrationHint(recallIds) {
-  if (!Array.isArray(recallIds) || recallIds.length === 0) {
-    return 'Nothing masked yet — no recall ids available.'
-  }
-  return `Recall ids still available via recall_output (oldest first): ${recallIds.join(', ')}.`
-}
-
-/**
- * The pure half of the bash-cap hook: decide whether `decision` (an accepted
- * bash/job_output result) should be capped, and return the capped decision or
- * the original untouched. Never throws: a missing or non-array `content` (or a
- * `capBashText` that yields nothing) just returns the decision as-is, so the
- * hook can rely on it and still wrap the call in a try/catch as a backstop.
- * @param {{ name?: string, callId?: string, agent?: { session?: { id?: string } } }} exec
- * @param {{ isError?: boolean, content?: unknown }} result
- * @param {any} decision
- * @param {{ maxChars: number, mode: string, patterns?: RegExp }} options
- * @returns {any} the (possibly capped) decision
- */
-export function capBashDecision(exec, result, decision, options) {
-  const isBash = exec?.name === 'bash' || exec?.name === 'job_output'
-  if (!isBash || decision?.kind !== 'accept' || decision.value !== undefined) return decision
-  const content = decision.content ?? result?.content
-  if (!Array.isArray(content)) return decision
-  const text = content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
-  if (text.length <= options.maxChars) return decision
-  const saved = saveFullOutput(exec.agent?.session, exec.callId, text)
-  const capped = capBashText(text, options.maxChars, saved?.path, {
-    mode: options.mode,
-    ...(options.patterns !== undefined ? { patterns: options.patterns } : {}),
-  })
-  if (capped === undefined) {
-    record(exec.agent?.session, 'bash-cap', { reason: 'cap-not-applied', callId: exec.callId, tool: exec.name, chars: text.length })
-    return decision
-  }
-  record(exec.agent?.session, 'bash-cap', {
-    reason: saved ? 'capped' : 'capped-full-output-not-saved', ...(result?.isError ? { isError: true } : {}), ...(saved?.truncated ? { fullOutputTruncated: true, fullOutputOriginalBytes: saved.originalBytes } : {}), callId: exec.callId, tool: exec.name, mode: options.mode,
-    before: text, after: capped, fullOutputPath: saved?.path ?? null, fullOutputBytes: saved?.bytes ?? null, fullOutputSha256: saved?.sha256 ?? null,
-  })
-  return { ...decision, content: [{ type: 'text', text: capped }, ...content.filter(b => b?.type !== 'text')] }
-}
-
-/**
- * Split a `curate` call's id list at the per-call limit. The first
- * `CURATE_MAX_IDS` ids are the ones to process; anything beyond is returned as
- * `overflow` so the caller can report it instead of silently dropping it. A
- * non-array (or empty) input yields two empty lists.
- * @param {unknown} ids
- * @returns {{ ids: unknown[], overflow: unknown[] }}
- */
-export function splitCurateIds(ids) {
-  const all = Array.isArray(ids) ? ids : []
-  return { ids: all.slice(0, CURATE_MAX_IDS), overflow: all.slice(CURATE_MAX_IDS) }
-}
 
 /** One-line, phone-friendly curate result. */
 function renderCurate(value) {
@@ -1985,145 +1632,3 @@ function renderCurate(value) {
   return `${head} Skipped ${value.skipped.length}: ${skipped}.`
 }
 
-/**
- * Reap saved full bash outputs older than `maxAgeMs` from `dir`. Each
- * `saveFullOutput` reaps, so the dedicated $TMPDIR directory can't grow without
- * bound (a session that never ends would otherwise leave one file per capped
- * bash call forever). Only regular files are touched; a missing or unreadable
- * directory is a no-op. Returns the count removed; errors on individual files
- * are ignored (a stale file we can't unlink is not worth breaking a save over).
- * @param {string} dir
- * @param {{ maxAgeMs?: number, now?: number }} [options]
- * @returns {number} files removed
- */
-export function reapFullOutputDir(dir, { maxAgeMs = FULL_OUTPUT_MAX_AGE_MS, now = Date.now() } = {}) {
-  let removed = 0
-  let entries
-  try {
-    entries = readdirSync(dir, { withFileTypes: true })
-  } catch (error) {
-    if (error?.code !== 'ENOENT') record(null, 'error', errData('reapFullOutputDir readdir', error, { dir }))
-    return 0
-  }
-  for (const entry of entries) {
-    if (!entry.isFile()) continue
-    const path = join(dir, entry.name)
-    let stat
-    try {
-      stat = statSync(path)
-    } catch (error) {
-      record(null, 'error', errData('reapFullOutputDir stat', error, { path }))
-      continue
-    }
-    if (now - stat.mtimeMs > maxAgeMs) {
-      try {
-        rmSync(path, { force: true })
-        removed += 1
-      } catch (error) {
-        record(null, 'error', errData('reapFullOutputDir unlink', error, { path })) // leave the stale file; keep saving
-      }
-    }
-  }
-  return removed
-}
-
-// Reaping is O(files) per scan; doing it on every capped bash call grew with
-// uptime for no benefit (2026-12-27 review). At most one sweep per hour.
-let lastFullOutputReap = 0
-const FULL_OUTPUT_REAP_THROTTLE_MS = 3_600_000
-
-/**
- * Full bash outputs live WITH the session, not in $TMPDIR: they are what the
- * model (and a reviewer) can no longer see once the result is capped, so they
- * are kept as long as the session's anchor file (30 days).
- */
-export const OUTPUTS_MAX_AGE_MS = ANCHOR_MAX_AGE_MS
-export const outputsRoot = () => join(cognitexHome(), 'outputs')
-
-/**
- * Reap `<root>/<session>/*` files older than `maxAgeMs`, then empty session dirs.
- * @returns {number} files removed
- */
-export function reapOutputTree(root, { maxAgeMs = OUTPUTS_MAX_AGE_MS, now = Date.now() } = {}) {
-  let removed = 0
-  let sessions
-  try {
-    sessions = readdirSync(root, { withFileTypes: true })
-  } catch (error) {
-    if (error?.code !== 'ENOENT') record(null, 'error', errData('reapOutputTree readdir', error, { root }))
-    return 0
-  }
-  for (const dirent of sessions) {
-    if (!dirent.isDirectory()) continue
-    const dir = join(root, dirent.name)
-    removed += reapFullOutputDir(dir, { maxAgeMs, now })
-    try {
-      if (readdirSync(dir).length === 0) rmdirSync(dir)
-    } catch (error) {
-      record(null, 'error', errData('reapOutputTree rmdir', error, { dir }))
-    }
-  }
-  return removed
-}
-
-/** Safe path segment from a session / call id. */
-const segment = id => String(id ?? 'unknown').replace(/[^\w.-]/g, '_').slice(0, 120) || 'unknown'
-
-/** Per saved bash output: bytes kept (tail). Per session: total bytes across its saved outputs. */
-export const OUTPUT_MAX_BYTES = 5 * 1024 * 1024
-export const OUTPUT_SESSION_MAX_BYTES = 100 * 1024 * 1024
-
-function dirBytes(dir) {
-  let total = 0
-  for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isFile()) total += statSync(join(dir, e.name)).size
-  return total
-}
-
-/**
- * Save an uncapped bash output under `<home>/outputs/<session>/<callId>.txt`
- * (dir 0700, file 0600, `wx`: never overwrites — a repeated call id gets a
- * numeric suffix unless the bytes are identical; symlinks refused). Output over
- * `maxBytes` keeps its tail (`truncated`); a session over `sessionMaxBytes`
- * saves nothing more (ledgered). Returns where it went, or undefined if
- * nothing was written (every cause is ledgered).
- * @returns {{ path: string, bytes: number, sha256: string, truncated?: boolean, originalBytes?: number } | undefined}
- */
-export function saveFullOutput(session, callId, text, { maxBytes = OUTPUT_MAX_BYTES, sessionMaxBytes = OUTPUT_SESSION_MAX_BYTES } = {}) {
-  try {
-    const root = outputsRoot()
-    const dir = join(root, segment(session?.id))
-    ensureDir(dir)
-    const now = Date.now()
-    if (now - lastFullOutputReap >= FULL_OUTPUT_REAP_THROTTLE_MS) {
-      lastFullOutputReap = now
-      const removed = reapOutputTree(root, { now }) + reapFullOutputDir(join(cognitexHome(), 'ledger'), { now }) + reapFullOutputDir(join(tmpdir(), 'cognitex-output'), { now })
-      if (removed > 0) record(null, 'reap', { reason: 'old-bash-outputs', removed })
-    }
-    let body = text
-    const originalBytes = Buffer.byteLength(text)
-    const truncated = originalBytes > maxBytes
-    if (truncated) body = `[cognitex: output truncated, last ${maxBytes} of ${originalBytes} bytes kept]\n` + Buffer.from(text).subarray(-maxBytes).toString('utf8')
-    const size = Buffer.byteLength(body)
-    if (dirBytes(dir) + size > sessionMaxBytes) {
-      record(session, 'bash-cap', { reason: 'full-output-session-quota', callId, bytes: size, sessionMaxBytes })
-      return undefined
-    }
-    const digest = sha256(body)
-    for (let n = 0; n < 100; n += 1) {
-      const file = join(dir, `${segment(callId)}${n === 0 ? '' : `-${n}`}.txt`)
-      const result = { path: file, bytes: size, sha256: digest, ...(truncated ? { truncated, originalBytes } : {}) }
-      try {
-        writeFileSync(file, body, { flag: 'wx', mode: 0o600 })
-        return result
-      } catch (error) {
-        if (error?.code !== 'EEXIST') throw error // ledger-exempt: rethrown to the outer catch, which records it
-        assertOwnedPlain(file)
-        if (sha256(readFileSync(file, 'utf8')) === digest) return result
-      }
-    }
-    throw new Error('too many saved outputs share one call id')
-  } catch (error) {
-    record(session, 'error', errData('saveFullOutput', error, { callId }))
-    return undefined
-  }
-}

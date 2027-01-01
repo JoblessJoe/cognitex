@@ -3,7 +3,7 @@ import { makeLiveSession, toolResult, step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
 import { curateCandidates, gateCurate, isMasked, MASK_TAG, maskResults, textChars } from '../src/masking/mask.js'
 import { recallToolOutput } from '../src/masking/recall.js'
-import { splitCurateIds, CURATE_MAX_IDS } from '../index.js'
+import { splitCurateIds, CURATE_MAX_IDS } from '../src/masking/curate-ids.js'
 
 console.log('curate: resolves ids, size-gates, batch-gates, masks via recall machinery...')
 {

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from '../index.js'
+import { reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS } from '../src/bash-output/output-reaper.js'
+import { capBashDecision } from '../src/bash-output/cap-bash-decision.js'
 
 console.log('bash: $TMPDIR full-output dir is reaped by age...')
 {
@@ -116,7 +117,8 @@ console.log('bash: cap hook decision transform never throws, caps when it should
 {
   const { statSync: st } = await import('node:fs')
   const { ledgerPath, sha256 } = await import('../src/infra/ledger.js')
-  const { reapOutputTree, OUTPUTS_MAX_AGE_MS, ANCHOR_MAX_AGE_MS: anchorAge } = await import('../index.js')
+  const { reapOutputTree, OUTPUTS_MAX_AGE_MS } = await import('../src/bash-output/output-reaper.js')
+  const { ANCHOR_MAX_AGE_MS: anchorAge } = await import('../src/anchor/anchor-reaper.js')
   const big = Array.from({ length: 900 }, (_, i) => `line ${i} ${'x'.repeat(20)}`).join('\n')
   const exec = { name: 'bash', callId: 'call/42', agent: { session: { id: 'out-sess' } } }
   const decision = { kind: 'accept', content: [{ type: 'text', text: big }] }

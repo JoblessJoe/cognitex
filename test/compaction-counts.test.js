@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { noteCompaction, compactionCountOf, loadCompactionCounts } from '../src/state/compaction-counts.js'
-import { renderContextStatus } from '../index.js'
+import { renderContextStatus } from '../src/context/context-status-text.js'
 
 console.log('12c) compaction count: per-session counter + render...')
 {

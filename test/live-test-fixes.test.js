@@ -2,6 +2,7 @@ import './helpers/test-home.js'
 import { readPluginSource } from './helpers/plugin-source.js'
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
+import { absorbUsageDrop } from '../src/anchor/anchor-state.js'
 
 // live-test fixes: recall schema declares total/offset; bash description ignored by loop guard
 {
@@ -27,8 +28,8 @@ import { rmSync } from 'node:fs'
   assert.equal(g.check('s', 70).reason, 'low-gain', 'after cooldown a zero-gain failure still backs off')
   assert.equal(g.check('s', 96).skip, false, 'absolute backstop always compacts')
   const idx = await import('../index.js')
-  assert.equal(typeof idx.absorbUsageDrop, 'function')
-  idx.absorbUsageDrop({}, 40) // unknown agent: no throw
+  assert.equal(typeof absorbUsageDrop, 'function')
+  absorbUsageDrop({}, 40) // unknown agent: no throw
   console.log('live-test fixes 2 ok')
 }
 

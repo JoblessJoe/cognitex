@@ -5,7 +5,7 @@ import { mkdtempSync, utimesSync, writeFileSync, existsSync, rmSync, readdirSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEFAULT_SUMMARY_HINTS } from '../src/context/prompt-trim.js'
-import { compactionAnchorText } from '../index.js'
+import { compactionAnchorText } from '../src/compaction/rehydration.js'
 
 // anchor: goal capture, file render/preserve, injection, stall tracker
 {
@@ -233,7 +233,7 @@ console.log('anchor research-gap tests ok')
 // anchor reaping: files older than the age cap are removed, fresh ones and
 // non-.md entries are untouched; a missing directory is a no-op.
 {
-  const { reapAnchorFiles, ANCHOR_MAX_AGE_MS } = await import('../index.js')
+  const { reapAnchorFiles, ANCHOR_MAX_AGE_MS } = await import('../src/anchor/anchor-reaper.js')
   const { mkdtempSync, writeFileSync, utimesSync, existsSync, mkdirSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
@@ -275,7 +275,7 @@ console.log('anchor research-gap tests ok')
 // reaps orphaned tmp files (B10 companion).
 {
   const { writeAnchorFile, readAnchorFile } = await import('../src/anchor/anchor.js')
-  const { reapAnchorFiles, ANCHOR_MAX_AGE_MS } = await import('../index.js')
+  const { reapAnchorFiles, ANCHOR_MAX_AGE_MS } = await import('../src/anchor/anchor-reaper.js')
   const dir = mkdtempSync(join(tmpdir(), 'cognitex-atomic-'))
   const path = join(dir, 'session-x.md')
   assert.equal(writeAnchorFile(path, '# Task anchor\n\n## Goal (verbatim — do not paraphrase)\nhi\n'), true)
@@ -378,7 +378,7 @@ console.log('anchor research-gap tests ok')
   assert.equal(statSync(dir).mode & 0o777, 0o700, 'dir 0700')
 
   // retainDays drives the reaper
-  const { reapAnchorFiles } = await import('../index.js')
+  const { reapAnchorFiles } = await import('../src/anchor/anchor-reaper.js')
   const old = join(dir, 'old.md'); writeFileSync(old, 'x')
   const past = new Date(Date.now() - 3 * 86_400_000); utimesSync(old, past, past)
   assert.equal(reapAnchorFiles(dir, { maxAgeMs: 2 * 86_400_000 }), 1, 'retain window honoured')

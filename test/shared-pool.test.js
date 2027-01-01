@@ -34,7 +34,7 @@ console.log('shared-pool: per-chat share of one KV pool...')
 
 // B5: busyOnModel filters the display list down to what holds KV now.
 {
-  const { busyOnModel } = await import('../index.js')
+  const { busyOnModel } = await import('../src/context/shared-pool.js')
   const target = { provider: 'llamacpp', model: 'q' }
   const chats = [
     { id: 'me', busy: false, provider: 'llamacpp', model: 'q', usedTokens: 10 },

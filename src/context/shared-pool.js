@@ -87,3 +87,14 @@ export function expireBusy(chats, now, ttl = CHAT_BUSY_TTL_MS, onExpire = () => 
     }
   }
 }
+
+/**
+ * The chats that actually hold KV right now: busy, same provider+model.
+ * The tight/pool-pressure math must use THIS list, never the display list
+ * (`poolChats` includes idle self by design — REVIEW-2026-12-16 B5).
+ * @param {{ id: string, busy: boolean, provider?: string, model?: string, usedTokens?: number }[]} chats
+ * @param {{ provider?: string, model?: string }} target
+ */
+export function busyOnModel(chats, target) {
+  return chats.filter(c => c.busy && c.provider === target?.provider && c.model === target?.model)
+}
