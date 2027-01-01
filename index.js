@@ -925,10 +925,12 @@ function body(ctx, config) {
       const safePointRatio = safeRatio === false ? undefined : safeRatio
       const bigOutputs = bigOutputsLine(session, mask)
       const compactions = compactionCountOf(session.id)
-      if (share === undefined) return { ...usage, safePointRatio, bigOutputs, compactions }
+      // dsh >= 0.4 rejects `undefined` property values (not lossless JSON): drop them.
+      const lossless = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
+      if (share === undefined) return lossless({ ...usage, safePointRatio, bigOutputs, compactions })
       const running = busyOnModel(share.chats, share.target)
       const { tight } = poolPressure(share.pool, running, share.reserve)
-      return { ...usage, safePointRatio, poolTight: tight, poolOthers: running.length, bigOutputs, compactions }
+      return lossless({ ...usage, safePointRatio, poolTight: tight, poolOthers: running.length, bigOutputs, compactions })
     },
   }))
 
