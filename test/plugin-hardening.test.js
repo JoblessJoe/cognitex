@@ -88,7 +88,7 @@ import { capBashDecision } from '../src/bash-output/cap-bash-decision.js'
   assert.equal(checkDshCompat(undefined).ok, true, 'unknown version is allowed (recorded)')
   const mount = () => {
     const handlers = {}
-    const self = { on(e, fn) { (handlers[e] ??= []).push(fn) }, get: () => undefined, inject() {}, tools: { register() {} }, logger: { info() {}, warn() {} }, plugin(spec) { spec.apply(self); return { dispose() {} } } }
+    const self = { on(e, fn) { (handlers[e] ??= []).push(fn) }, get: () => undefined, inject() {}, effect: fn => fn(), tools: { register() {} }, logger: { info() {}, warn() {} }, plugin(spec) { spec.apply(self); return { dispose() {} } } }
     idx.apply(self, { anchor: false, loopGuard: false })
     return handlers
   }

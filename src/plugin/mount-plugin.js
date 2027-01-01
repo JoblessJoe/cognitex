@@ -1,5 +1,6 @@
 import { snapshot } from '../config/config-schema.js'
 import { registerPluginBody } from './register-plugin-body.js'
+import { registerUpdateHost } from 'dsh-update-kit/host'
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -46,6 +47,7 @@ import { registerPluginBody } from './register-plugin-body.js'
  *   - `prompt`: `{ report, dropSections, sections, maxSectionChars, maxContextChars }`.
  */
 export function apply(ctx, config = {}) {
+  ctx.effect(() => registerUpdateHost(ctx), 'cognitex: update restart route')
   // Live settings: a volatile edit remounts the body with fresh values, no dsh restart.
   // Per-agent state (chats, loop-guard strikes, stall trackers, nudge levels,
   // recall log, safe-point flags) is module-scoped and survives the remount

@@ -14,6 +14,7 @@ import { join } from 'node:path'
     on(event, fn) { (handlers[event] ??= []).push(fn) },
     get: () => undefined,
     inject: () => {},
+    effect: fn => fn(),
     tools: { register() {} },
     logger: { info() {}, warn() {} },
     plugin(spec) { spec.apply(self); return { dispose() {} } },
