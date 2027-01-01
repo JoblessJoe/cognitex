@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
+import { compileBashCapPattern } from '../src/config/config-parsers.js'
 
 // ---- workstream F: files, config, compatibility ---------------------------
 {
@@ -55,12 +56,12 @@ import { join, dirname } from 'node:path'
   assert.ok(!ex(join(tmpdir(), 'cognitex-output', 'f-legacy-zzz.txt')) && !ex(join(tmpdir(), 'cognitex-output', 'f-legacy', 'f-legacy-zzz.txt')), 'legacy /tmp dir not written')
 
   // bad regex falls back
-  assert.equal(idx.compileBashCapPattern('(a+)+$').fallback, 'nested-quantifier')
-  assert.equal(idx.compileBashCapPattern('([').fallback, 'invalid-regex')
-  assert.equal(idx.compileBashCapPattern('x'.repeat(500)).fallback, 'too-long')
-  assert.equal(idx.compileBashCapPattern(42).fallback, 'wrong-type')
-  assert.ok(idx.compileBashCapPattern('boom|bad').pattern.test('BOOM'))
-  assert.equal(idx.compileBashCapPattern(undefined).pattern, undefined)
+  assert.equal(compileBashCapPattern('(a+)+$').fallback, 'nested-quantifier')
+  assert.equal(compileBashCapPattern('([').fallback, 'invalid-regex')
+  assert.equal(compileBashCapPattern('x'.repeat(500)).fallback, 'too-long')
+  assert.equal(compileBashCapPattern(42).fallback, 'wrong-type')
+  assert.ok(compileBashCapPattern('boom|bad').pattern.test('BOOM'))
+  assert.equal(compileBashCapPattern(undefined).pattern, undefined)
 
   // isError bash results are capped too
   const big = 'e'.repeat(20000)

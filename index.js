@@ -46,6 +46,11 @@ import { labelMessage, labelSurfaceInjections, needsNoticeLabel } from './src/co
 import { expireBusy, poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './src/context/shared-pool.js'
 import { cognitexHome, errData, noteStep, record, sha256, stepOf } from './src/infra/ledger.js'
 import { appendSafe, assertOwnedPlain, ensureDir, writeFileSafe } from './src/infra/safe-fs.js'
+import { DEFAULT_BASH_MAX_CHARS, DEFAULT_MAX_OUTPUT_TOKENS } from './src/config/defaults.js'
+import { effectiveConfig } from './src/config/effective-config.js'
+import { parseAdaptiveConfig, parseSummaryHints, compileBashCapPattern } from './src/config/config-parsers.js'
+import { Config, snapshot } from './src/config/config-schema.js'
+export { Config, snapshot }
 
 export const name = 'tool-compact-now'
 // `compaction` deliberately NOT in `inject`: that would make this plugin's
@@ -56,83 +61,6 @@ export const name = 'tool-compact-now'
 // (compaction-basic's own `toolResultPruner` lookup).
 export const inject = ['tools']
 
-/**
- * Settings, as the Plugins page sees them. Every key is optional: a missing
- * key means "use the default", and `false` (where allowed) means "off". Extra
- * keys (`prompt`, …) stay legal so hand-edited profiles keep working.
- */
-const off = schema => z.union([z.const(false), schema])
-// Every field is `.volatile()`: dsh builds settings forms from live fields only.
-export const Config = z.object({
-  hardRatio: off(z.number().min(0.5).max(0.98)).volatile()
-    .description('Compact at ANY step past this share of the window, even mid-task. Default 0.85; false = off.'),
-  safePointRatio: off(z.number().min(0.2).max(0.95)).volatile()
-    .description('Compact on its own once usage passes this share of the window and a job just finished. Default 0.65; false = never.'),
-  compactionCooldown: off(z.object({
-    steps: z.natural().min(1),
-    minGain: z.number().min(0).max(0.9),
-  })).volatile().description(`Skip a compaction when fewer than \`steps\` steps (default ${COMPACTION_COOLDOWN_DEFAULTS.steps}) passed since this chat's last one, or when the last one freed less than \`minGain\` of the window (default ${COMPACTION_COOLDOWN_DEFAULTS.minGain}). Never applies above ${ABSOLUTE_BACKSTOP_RATIO * 100}% usage. false = off.`),
-  nudge: off(z.object({
-    threshold: z.number().min(0.2).max(0.95),
-    within: z.number().min(0.02).max(0.5),
-    step: z.number().min(0.01).max(0.25),
-  })).volatile().description('Reminders to the agent near the threshold. false = off.'),
-  mask: off(z.object({
-    afterSteps: z.natural().min(1),
-    minChars: z.natural().min(100),
-    previewChars: z.natural().min(0),
-    batchRatio: z.number().min(0.01).max(0.5),
-    dedupeReads: z.boolean(),
-    neverMask: z.array(z.string()).default([...MASK_DEFAULTS.neverMask]),
-    readTools: z.array(z.string()).default([...DEFAULT_READ_TOOLS]),
-    writeTools: z.array(z.string()).default([...DEFAULT_WRITE_TOOLS]),
-  })).volatile().description('Hide old, big tool output (recallable). false = never.'),
-  bashMaxChars: off(z.natural().min(1000)).volatile().description('Cut one bash result longer than this. Default 8000; false = no cap.'),
-  bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
-  bashCapPatterns: z.string().max(200).volatile().description('Regex for error lines when bashCap is "errors".'),
-  maxOutputTokens: off(z.natural().min(1024)).volatile().description('Reply reserve per request. Default 16384; false = leave as is.'),
-  summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Force compaction headroom AND summary cap to this value. Default (unset): headroom ~5% of the window, summary cap ~12% (both 4096-16384); false = leave the engine alone.'),
-  adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).volatile().description('Learn from recall_output which output is safe to hide sooner.'),
-  summaryHints: z.union([z.boolean(), z.string()]).volatile().description('Add a short hint telling the summarizer what to keep. false = off.'),
-  terseSummary: z.boolean().volatile().description('Swap the compaction instruction for the terse variant (text-only role line, running tallies, copy-only numbers). Default true; false = core instruction.'),
-  anchor: off(z.object({
-    enabled: z.boolean(),
-    dir: z.string(),
-    everySteps: z.natural().min(3).max(200),
-    stallSteps: z.natural().min(2).max(100),
-    goalReset: z.union([z.const('auto'), z.const('manual')]),
-    retainDays: z.natural().min(1).max(3650),
-  })).volatile().description('Durable goal anchor: a Markdown file outside the conversation holding the verbatim goal + plan, re-injected after compaction and periodically so a long task cannot drift. goalReset: "auto" (default) re-captures the Goal when a new human message is a redirect (old goal kept under Previous goals); "manual" never changes it. retainDays (default 30): anchor files older than this are deleted at startup. false = off.'),
-  loopGuard: off(z.object({
-    window: z.natural().min(5).max(100),
-    warnOn: z.natural().min(2).max(10),
-    denyOn: z.natural().min(2).max(10),
-    errorRepeats: z.natural().min(2).max(10),
-    alternationMin: z.natural().min(3).max(20),
-    ignoreTools: z.array(z.string()),
-  })).volatile().description('Loop guard v2: warn then deny on repeated (near-)identical calls, alternating A-B-A-B runs, and retrying failed calls. false = off (dsh-loop-breaker v1 does not need to be installed).'),
-  prompt: z.object({
-    report: z.boolean(),
-    dropSections: z.array(z.string()),
-    sections: z.dict(z.string()),
-    maxSectionChars: off(z.natural().min(1)),
-    maxContextChars: off(z.natural().min(1)),
-  }).volatile().description('System-prompt assembly: report section sizes, drop/replace sections, cap section/context size.'),
-  attribution: z.boolean().volatile().description('Label harness-injected user-role messages (agent instructions, runtime context, subagent results, compaction checkpoints, ...) with their source and "NOT sent by the user", so weak models stop reading repeated injections as user messages. Default true; false = off.'),
-})
-
-/** Plain values of a config whose live fields are `Volatile` references (`.get()`); plain configs pass through. */
-export function snapshot(config) {
-  // Schema keys too: a live field that was unset at load may not be an own key yet.
-  const keys = new Set([...Object.keys(Config.dict ?? {}), ...Object.keys(config ?? {})])
-  const out = {}
-  for (const k of keys) {
-    const v = config?.[k]
-    const value = typeof v?.get === 'function' ? v.get() : v
-    if (value !== undefined) out[k] = value
-  }
-  return out
-}
 
 const DESCRIPTION =
   'Compact older conversation history, only when your current job is finished (e.g. a todo '
@@ -472,28 +400,6 @@ function detectDshVersion() {
 }
 let compatNoticed = false
 
-// ---- bashCapPatterns validation (B12) ---------------------------------------
-const BASH_PATTERN_MAX_LEN = 200
-/** Heuristic ReDoS guard: a quantified group that itself contains a quantifier, e.g. (a+)+ or (.*)*. */
-const NESTED_QUANTIFIER = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d)/
-/**
- * Compile the user's error-line regex. Never throws: a bad value yields
- * `{ pattern: undefined, fallback: <reason> }` (the caller records it and the
- * default pattern is used). `undefined` input = nothing configured.
- * @returns {{ pattern?: RegExp, fallback: string | null }}
- */
-export function compileBashCapPattern(value) {
-  if (value === undefined) return { pattern: undefined, fallback: null }
-  const source = value instanceof RegExp ? value.source : value
-  if (typeof source !== 'string') return { pattern: undefined, fallback: 'wrong-type' }
-  if (source.length > BASH_PATTERN_MAX_LEN) return { pattern: undefined, fallback: 'too-long' }
-  if (NESTED_QUANTIFIER.test(source)) return { pattern: undefined, fallback: 'nested-quantifier' }
-  try {
-    return { pattern: value instanceof RegExp ? value : new RegExp(source, 'i'), fallback: null }
-  } catch {
-    return { pattern: undefined, fallback: 'invalid-regex' } // ledger-exempt: returned as `fallback`, the caller records it
-  }
-}
 
 // ---- COGNITEX_TRACE (S8) ----------------------------------------------------
 /**
@@ -2097,12 +2003,8 @@ export function absorbUsageDrop(agent, percent) {
   if (st && typeof percent === 'number') st.lastPercent = percent
 }
 
-/** Reply reserve per request. Room for reasoning plus a large edit, far below 256k. */
-const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
 /** A recall page is never smaller than this, even in a full window (it would be useless otherwise). */
 const RECALL_MIN_ROOM_CHARS = 2000
-/** Cap in characters (~1k tokens) for one `read` or `bash` result, vs dsh's own 51,200 bytes. */
-const DEFAULT_BASH_MAX_CHARS = 8_000
 /** How long a saved full bash output survives in $TMPDIR before it is reaped. */
 export const FULL_OUTPUT_MAX_AGE_MS = 48 * 60 * 60 * 1000
 /** Max recall ids a single `curate` call will process; extras are reported, not silently dropped. */
@@ -2228,39 +2130,6 @@ export function busyOnModel(chats, target) {
   return chats.filter(c => c.busy && c.provider === target?.provider && c.model === target?.model)
 }
 
-/**
- * The EFFECTIVE configuration values the plugin actually acts on, with
- * defaults filled in — served on /cognitex/window so the settings card shows
- * real numbers instead of hardcoded defaults that drift from the host
- * (REVIEW-2026-12-16 F4, fixes B6's class permanently). Pure.
- * @param {any} config - the plugin's resolved config object.
- */
-export function effectiveConfig(config) {
-  const num = (value, fallback) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
-  const safePointRatio = config?.safePointRatio ?? DEFAULT_SAFE_POINT_RATIO
-  const nudge = config?.nudge && typeof config.nudge === 'object' ? config.nudge : {}
-  const mask = config?.mask === false ? false : { ...MASK_DEFAULTS, ...(config?.mask ?? {}) }
-  // Keys match what the settings card (client.js) reads: safe/hard/within/
-  // step/after/minChars/bash/reply. `false` values stay false so the card can
-  // tell "off" from "unset".
-  return {
-    safe: safePointRatio === false ? false : num(safePointRatio, DEFAULT_SAFE_POINT_RATIO),
-    hard: config?.hardRatio === false ? false : num(config?.hardRatio, HARD_BACKSTOP_RATIO),
-    within: num(nudge.within, NUDGE_DEFAULTS.within),
-    step: num(nudge.step, NUDGE_DEFAULTS.step),
-    // The card's nudge-threshold fallback when auto-compact is off: the same
-    // value the host's nudge listener uses (safeRatio, else the default).
-    nudgeThreshold: safePointRatio === false ? DEFAULT_SAFE_POINT_RATIO : num(safePointRatio, DEFAULT_SAFE_POINT_RATIO),
-    after: mask === false ? false : num(mask.afterSteps, MASK_DEFAULTS.afterSteps),
-    minChars: mask === false ? false : num(mask.minChars, MASK_DEFAULTS.minChars),
-    bash: config?.bashMaxChars === false ? false : num(config?.bashMaxChars, DEFAULT_BASH_MAX_CHARS),
-    reply: config?.maxOutputTokens === false ? false : num(config?.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS),
-    nudge: config?.nudge !== false && nudge.enabled !== false,
-    mask: mask !== false,
-    loopGuard: config?.loopGuard !== false,
-    anchor: config?.anchor !== false,
-  }
-}
 
 /**
  * The text of the most recent compaction summary still on the surface (the
@@ -2350,30 +2219,6 @@ export function contextStatusAction(value) {
   return 'Next: you have room — finish the current step.'
 }
 
-/**
- * Parse the T6 `adaptive` config: `true` (default on) or `false` to disable, or
- * `{ minSamples }` to raise the class-sample floor before a class is trusted.
- * @returns {{ enabled: boolean, minSamples: number }}
- */
-export function parseAdaptiveConfig(value) {
-  if (value === false) return { enabled: false, minSamples: ADAPTIVE_DEFAULT_MIN_SAMPLES }
-  const isPlainObject = value !== null && typeof value === 'object' && !Array.isArray(value)
-  // Absent (undefined), `true`, or a plain object are valid; anything else —
-  // e.g. a YAML string "false", a number, an array — is a config error, not
-  // silently "on by default" (matches the strictness of the other parsers).
-  if (value !== undefined && value !== true && !isPlainObject) {
-    throw new Error(`cognitex: adaptive must be true, false, or { minSamples } (got ${Array.isArray(value) ? 'array' : typeof value})`)
-  }
-  let minSamples = ADAPTIVE_DEFAULT_MIN_SAMPLES
-  if (isPlainObject && value.minSamples !== undefined) {
-    if (!Number.isInteger(value.minSamples) || value.minSamples < 1) {
-      throw new Error(`cognitex: adaptive.minSamples must be a positive integer (got ${value.minSamples})`)
-    }
-    minSamples = value.minSamples
-  }
-  return { enabled: true, minSamples }
-}
-
 /** Sum of `key` over `rows`. */
 function sumOf(rows, key) {
   return rows.reduce((total, row) => total + (row[key] ?? 0), 0)
@@ -2406,18 +2251,6 @@ export function pruneRecallLog(log, max = RECALL_LOG_MAX_ENTRIES) {
   return evicted
 }
 
-/**
- * Parse the T7 `summaryHints` config: `true`/`undefined` -> default text,
- * `false` -> off, a non-empty string -> custom text.
- * @returns {string | null} the guidance text to inject, or `null` to disable.
- */
-export function parseSummaryHints(value) {
-  if (value === false || value === undefined || value === true) {
-    return value === false ? null : DEFAULT_SUMMARY_HINTS
-  }
-  if (typeof value === 'string' && value.trim() !== '') return value.trim()
-  throw new Error(`cognitex: summaryHints must be true, false, or a non-empty string (got ${typeof value})`)
-}
 
 /** Turn a per-class afterSteps multiplier into concrete per-class thresholds. */
 function afterStepsByNameFor(base, multiplier) {

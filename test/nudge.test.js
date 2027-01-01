@@ -1,7 +1,7 @@
 import './helpers/test-home.js'
 import { step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { snapshot } from '../index.js'
+import { snapshot } from '../src/config/config-schema.js'
 import { nextNudge } from '../src/context/nudge.js'
 
 {

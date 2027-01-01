@@ -4,7 +4,7 @@ import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSu
 
 console.log('15) T7: summaryHints — compaction guidance section injected after trim...')
 {
-  const { parseSummaryHints } = await import('../index.js')
+  const { parseSummaryHints } = await import('../src/config/config-parsers.js')
 
   // Config parsing.
   assert.equal(parseSummaryHints(true), DEFAULT_SUMMARY_HINTS, 'true -> default text')

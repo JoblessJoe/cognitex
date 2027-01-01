@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 // F4: effectiveConfig fills defaults and honors false/overrides.
 {
-  const { effectiveConfig } = await import('../index.js')
+  const { effectiveConfig } = await import('../src/config/effective-config.js')
   const d = effectiveConfig({})
   assert.equal(d.safe, 0.65, 'safe default matches the host')
   assert.equal(d.hard, 0.85)
