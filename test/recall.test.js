@@ -1,7 +1,8 @@
 import './helpers/test-home.js'
 import { makeLiveSession, toolResult, step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { liveRecallIds, maskResults, textChars } from '../src/masking/mask.js'
+import { liveRecallIds, textChars } from '../src/masking/mask-markers.js'
+import { maskResults } from '../src/masking/mask-results.js'
 import { rehydrationHint } from '../src/compaction/rehydration.js'
 
 console.log('13b) rehydration: liveRecallIds lists masked ids, capped oldest-first; hint text...')
@@ -54,8 +55,8 @@ console.log('13b) rehydration: liveRecallIds lists masked ids, capped oldest-fir
 
 // B11: liveRecallIds ignores prose quotes of the recall phrase.
 {
-  const { liveRecallIds } = await import('../src/masking/mask.js')
-  const { MASK_TAG, RECALL_HINT } = await import('../src/masking/mask.js')
+  const { liveRecallIds } = await import('../src/masking/mask-markers.js')
+  const { MASK_TAG, RECALL_HINT } = await import('../src/masking/mask-markers.js')
   const quoting = makeLiveSession([
     { type: 'assistant/message', data: { message: { role: 'assistant', content: [] } } },
     { type: 'tool/result', data: { message: { role: 'tool', content: [

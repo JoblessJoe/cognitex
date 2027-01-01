@@ -1,5 +1,5 @@
 import { record, errData } from '../infra/ledger.js'
-import { maskedRecallIdForCall } from '../masking/mask.js'
+import { maskedRecallIdForCall } from '../masking/recall-ids.js'
 import { LOOP_GUARD_DEFAULTS } from './guard-defaults.js'
 import { createGuardRegistry } from './guard-registry.js'
 

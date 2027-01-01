@@ -4,7 +4,9 @@ import { absorbUsageDrop } from '../anchor/anchor-state.js'
 import { pressureStateOf, usageOf } from '../state/pressure-state.js'
 import { logCuratedMasks, recallLog, saveRecallLogSnapshotThrottled } from '../state/recall-log.js'
 import { CURATE_MAX_IDS, splitCurateIds } from './curate-ids.js'
-import { curateCandidates, gateCurate, maskResults, textChars } from './mask.js'
+import { curateCandidates, gateCurate } from './curate-candidates.js'
+import { maskResults } from './mask-results.js'
+import { textChars } from './mask-markers.js'
 import { FALLBACK_BATCH_TOKENS, isMaskingOff, sumOf } from './masking-shared.js'
 
 /** Token estimate for one message: the token meter when mounted, else ~4 chars/token. */

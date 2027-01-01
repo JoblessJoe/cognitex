@@ -2,7 +2,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { compactAgent, compactionFor } from '../compaction/compact-agent.js'
 import { rehydrationHint } from '../compaction/rehydration.js'
 import { errData, record } from '../infra/ledger.js'
-import { liveRecallIds } from '../masking/mask.js'
+import { liveRecallIds } from '../masking/mask-markers.js'
 
 const DESCRIPTION =
   'Compact older conversation history, only when your current job is finished (e.g. a todo '

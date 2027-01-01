@@ -1,4 +1,4 @@
-import { biggestVisible } from '../masking/mask.js'
+import { biggestVisible } from '../masking/stale-results.js'
 
 export function renderContextStatus(value) {
   if (!value.available) {

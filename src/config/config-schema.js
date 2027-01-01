@@ -1,6 +1,6 @@
 import z from '@deepseek-ai/schemastery'
 import { ABSOLUTE_BACKSTOP_RATIO, COMPACTION_COOLDOWN_DEFAULTS } from '../compaction/safe-point.js'
-import { MASK_DEFAULTS } from '../masking/mask.js'
+import { MASK_DEFAULTS } from '../masking/mask-defaults.js'
 import { DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from '../masking/reads.js'
 
 /**

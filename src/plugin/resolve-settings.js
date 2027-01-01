@@ -6,7 +6,7 @@ import { historyRewritesAllowed } from '../compat/dsh-compat.js'
 import { DEFAULT_BASH_MAX_CHARS, DEFAULT_MAX_OUTPUT_TOKENS } from '../config/defaults.js'
 import { compileBashCapPattern, parseAdaptiveConfig, parseSummaryHints } from '../config/config-parsers.js'
 import { record } from '../infra/ledger.js'
-import { MASK_DEFAULTS } from '../masking/mask.js'
+import { MASK_DEFAULTS } from '../masking/mask-defaults.js'
 import { queueNotice } from '../state/operator-notices.js'
 
 /** A ratio setting must be a number strictly between 0 and 1, or `false` (= off). */

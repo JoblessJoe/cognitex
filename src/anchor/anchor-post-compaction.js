@@ -1,4 +1,4 @@
-import { liveRecallIds } from '../masking/mask.js'
+import { liveRecallIds } from '../masking/mask-markers.js'
 import { compactionAnchorText } from '../compaction/rehydration.js'
 import { record } from '../infra/ledger.js'
 import { queueNotice } from '../state/operator-notices.js'

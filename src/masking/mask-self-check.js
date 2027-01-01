@@ -1,6 +1,6 @@
 import { errData, record } from '../infra/ledger.js'
 import { queueNotice } from '../state/operator-notices.js'
-import { liveRecallIds } from './mask.js'
+import { liveRecallIds } from './mask-markers.js'
 
 /**
  * First-use integrity self-check (S5): after the first mask in this mount,

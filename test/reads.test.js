@@ -1,7 +1,8 @@
 import './helpers/test-home.js'
 import { makeLiveSession } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { isMasked, maskResults } from '../src/masking/mask.js'
+import { isMasked } from '../src/masking/mask-markers.js'
+import { maskResults } from '../src/masking/mask-results.js'
 import { capReadText, readRange, supersededReads } from '../src/masking/reads.js'
 import { recallToolOutput } from '../src/masking/recall.js'
 

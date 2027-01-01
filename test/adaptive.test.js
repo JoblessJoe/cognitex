@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { staleToolResults } from '../src/masking/mask.js'
+import { staleToolResults } from '../src/masking/stale-results.js'
 
 console.log('14) T6: adaptive masking — recall log steers the mask policy...')
 {

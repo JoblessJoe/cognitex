@@ -1,5 +1,5 @@
 import { DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO } from '../compaction/safe-point.js'
-import { MASK_DEFAULTS } from '../masking/mask.js'
+import { MASK_DEFAULTS } from '../masking/mask-defaults.js'
 import { NUDGE_DEFAULTS } from '../context/nudge.js'
 import { DEFAULT_BASH_MAX_CHARS, DEFAULT_MAX_OUTPUT_TOKENS } from './defaults.js'
 
