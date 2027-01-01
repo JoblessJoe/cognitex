@@ -51,6 +51,12 @@ import { effectiveConfig } from './src/config/effective-config.js'
 import { parseAdaptiveConfig, parseSummaryHints, compileBashCapPattern } from './src/config/config-parsers.js'
 import { Config, snapshot } from './src/config/config-schema.js'
 export { Config, snapshot }
+import { historyRewritesAllowed } from './src/compat/dsh-compat.js'
+import { traceWrite } from './src/debug/trace.js'
+import { queueNotice, deliverNotices, flushNoticesAtIdle } from './src/state/operator-notices.js'
+import { noteCompaction, compactionCountOf } from './src/state/compaction-counts.js'
+import { pressureStateOf, usageOf } from './src/state/pressure-state.js'
+import { recallLog, saveRecallLogSnapshotThrottled, recallLogEntries, pruneRecallLog, logCuratedMasks, RECALL_LOG_MAX_ENTRIES } from './src/state/recall-log.js'
 
 export const name = 'tool-compact-now'
 // `compaction` deliberately NOT in `inject`: that would make this plugin's
@@ -141,133 +147,7 @@ function retainFor(ctx, compaction, session, sharedWindow) {
   }
 }
 
-/**
- * Memoized read of the `contextPressure` projection state, keyed by
- * (session id, session seq).
- *
- * Why not `projections.stateOf(session, key)` directly:
- *  - it is deprecated (one warning per key per registry, then removal risk);
- *  - it re-folds every registered unit to the session cursor on EVERY call,
- *    and `poolShare` reads it once per live chat on every pre-step.
- *
- * The state is a pure fold of committed events, so the same `session.seq`
- * always yields the same state — the memo is semantically identical, and
- * appending anything (masking, compaction, a step) moves the seq and busts
- * the cache for free. This is also the single choke point to rewrite when
- * upstream finally removes `stateOf` (BUGS.md 2026-12-13).
- * @param {any} projections - the `sessionProjections` service
- * @param {any} session
- */
-const pressureMemo = new WeakMap()
-/** Sessions remembered per registry; the oldest are dropped past this (Map order = insertion). */
-const PRESSURE_MEMO_MAX_SESSIONS = 64
-export function pressureStateOf(projections, session) {
-  let bySession = pressureMemo.get(projections)
-  if (!bySession) pressureMemo.set(projections, bySession = new Map())
-  const cached = bySession.get(session.id)
-  if (cached !== undefined && cached.seq === session.seq) return cached.state
-  const state = projections.stateOf(session, 'contextPressure')
-  if (bySession.size >= PRESSURE_MEMO_MAX_SESSIONS) {
-    for (const id of bySession.keys()) {
-      if (bySession.size < PRESSURE_MEMO_MAX_SESSIONS) break
-      if (id !== session.id) bySession.delete(id)
-    }
-  }
-  bySession.set(session.id, { seq: session.seq, state })
-  return state
-}
 
-/** Current usage for `session`, via token-meter's contextPressure projection. */
-function usageOf(ctx, session) {
-  const projections = ctx.get('sessionProjections')
-  if (!projections) return { available: false }
-  return summarizeContextUsage(pressureStateOf(projections, session))
-}
-
-/**
- * Per-session compaction counter (session.id -> count), maintained from the
- * `compaction/end` events below and PERSISTED to
- * `~/.dsh/cognitex/compactions.json` so the count survives dsh restarts
- * (same durability pattern as the recall-log snapshot, F2). The count is the
- * number of successful compactions observed for that session id across all
- * process lifetimes. Bounded: oldest entries evict past the cap (both in
- * memory and on save).
- */
-const compactionCounts = new Map()
-const COMPACTION_COUNT_MAX_SESSIONS = 512
-export const compactionCountsPath = () => join(cognitexHome(), 'compactions.json')
-
-/**
- * Read the persisted counter snapshot. Returns an empty Map on any problem
- * (missing, corrupt, wrong shape) — the counter just starts fresh.
- * @param {string} [path]
- * @returns {Map<string, number>}
- */
-export function loadCompactionCounts(path = compactionCountsPath()) {
-  const out = new Map()
-  let data
-  try {
-    data = JSON.parse(readFileSync(path, 'utf8'))
-  } catch (error) {
-    if (error?.code !== 'ENOENT') record(null, 'error', errData('loadCompactionCounts', error, { path }))
-    return out
-  }
-  if (!data || data.version !== 1 || !data.counts || typeof data.counts !== 'object') return out
-  for (const [id, count] of Object.entries(data.counts)) {
-    if (typeof id === 'string' && id !== '' && Number.isSafeInteger(count) && count > 0) out.set(id, count)
-    if (out.size >= COMPACTION_COUNT_MAX_SESSIONS) break
-  }
-  return out
-}
-
-/**
- * Write the counter snapshot atomically (tmp + rename). Never throws:
- * persistence is best-effort, never worth breaking a turn over.
- * @param {Map<string, number>} counts
- * @param {string} [path]
- * @returns {boolean} whether the write succeeded.
- */
-export function saveCompactionCounts(counts, path = compactionCountsPath()) {
-  try {
-    // Merge-on-save: another process may have bumped other sessions since we loaded.
-    // Per id the larger count wins; file-only ids go first (oldest) so the cap trims LRU.
-    const merged = loadCompactionCounts(path)
-    for (const [id, n] of counts) { const f = merged.get(id) ?? 0; merged.delete(id); merged.set(id, Math.max(n, f)) }
-    while (merged.size > COMPACTION_COUNT_MAX_SESSIONS) merged.delete(merged.keys().next().value)
-    counts.clear()
-    for (const [id, n] of merged) counts.set(id, n)
-    writeFileSafe(path, JSON.stringify({ version: 1, counts: Object.fromEntries(counts) }))
-    return true
-  } catch (error) {
-    record(null, 'error', errData('saveCompactionCounts', error, { path }))
-    return false
-  }
-}
-
-/** Seed the in-memory counter from the persisted snapshot once per process. */
-for (const [id, count] of loadCompactionCounts()) compactionCounts.set(id, count)
-
-/**
- * Record one successful compaction for `id`; returns the new count.
- * @param {string} id - session id
- * @param {{ path?: string }} [opts] - snapshot path override (tests only)
- */
-export function noteCompaction(id, opts = {}) {
-  const count = (compactionCounts.get(id) ?? 0) + 1
-  compactionCounts.delete(id) // delete then set: Map order is recency, so eviction below is LRU
-  compactionCounts.set(id, count)
-  while (compactionCounts.size > COMPACTION_COUNT_MAX_SESSIONS) {
-    const oldest = compactionCounts.keys().next().value
-    if (oldest === undefined) break
-    compactionCounts.delete(oldest)
-  }
-  saveCompactionCounts(compactionCounts, opts.path)
-  return count
-}
-/** Compactions counted so far for `id` (0 when never seen). */
-export function compactionCountOf(id) {
-  return compactionCounts.get(id) ?? 0
-}
 
 /**
  * Canary for the deprecated `agent/request` hook (BUGS.md 2026-12-10).
@@ -348,97 +228,8 @@ export const ANCHOR_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 let reapedAnchorDirs = false
 
 
-// ---- dsh compatibility gate (S5) --------------------------------------------
-/** History rewrites (masking, curate, attribution relabel) were only tested against this dsh-compaction range. */
-export const TESTED_DSH_RANGE = { min: '0.2.0-rc.2', maxExclusive: '0.3.0' }
-
-function parseVer(v) {
-  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([\w.]+))?/.exec(String(v ?? ''))
-  return m ? { n: [+m[1], +m[2], +m[3]], pre: m[4]?.split('.') } : null
-}
-/** semver-ish compare (prerelease < release; prerelease ids compared piecewise). */
-function cmpVer(a, b) {
-  for (let i = 0; i < 3; i += 1) if (a.n[i] !== b.n[i]) return a.n[i] < b.n[i] ? -1 : 1
-  if (!a.pre && !b.pre) return 0
-  if (!a.pre) return 1
-  if (!b.pre) return -1
-  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i += 1) {
-    const x = a.pre[i]; const y = b.pre[i]
-    if (x === undefined) return -1
-    if (y === undefined) return 1
-    if (x === y) continue
-    const nx = /^\d+$/.test(x); const ny = /^\d+$/.test(y)
-    if (nx && ny) return +x < +y ? -1 : 1
-    if (nx !== ny) return nx ? -1 : 1
-    return x < y ? -1 : 1
-  }
-  return 0
-}
-/** @returns {{ ok: boolean, unknown?: boolean, version?: string }} unknown versions are allowed (recorded by the caller). */
-export function checkDshCompat(version) {
-  const v = parseVer(version)
-  if (!v) return { ok: true, unknown: true }
-  const ok = cmpVer(v, parseVer(TESTED_DSH_RANGE.min)) >= 0 && cmpVer(v, parseVer(TESTED_DSH_RANGE.maxExclusive)) < 0
-  return { ok, version: String(version) }
-}
-let forcedDshVersion = null
-/** Test seam: pretend this dsh version is installed (undefined resets to detection). */
-export function setDshVersionForTest(v) { forcedDshVersion = v === undefined ? null : v }
-/** Installed `@deepseek-ai/dsh-compaction` version, or undefined when it can't be found. */
-function detectDshVersion() {
-  if (forcedDshVersion !== null) return forcedDshVersion
-  try {
-    let dir = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-compaction')))
-    for (let i = 0; i < 6; i += 1, dir = dirname(dir)) {
-      try {
-        const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
-        if (pkg.name === '@deepseek-ai/dsh-compaction') return pkg.version
-      } catch { /* ledger-exempt: no package.json at this level; keep walking up */ }
-    }
-  } catch { /* ledger-exempt: package not resolvable; version stays unknown and the caller records that */ }
-  return undefined
-}
-let compatNoticed = false
 
 
-// ---- COGNITEX_TRACE (S8) ----------------------------------------------------
-/**
- * Where a debug trace may be written: inside COGNITEX_HOME (dirs are ours), or
- * an existing/new plain file whose parent directory path has no symlinks. The
- * append itself is O_NOFOLLOW + owner-checked.
- * @returns {{ ok: boolean, path?: string, inside?: boolean, reason?: string }}
- */
-export function traceTarget(path) {
-  if (!path) return { ok: false, reason: 'unset' }
-  const abs = resolve(path)
-  const rel = relative(resolve(cognitexHome()), abs)
-  const inside = rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
-  try {
-    if (inside) { ensureDir(dirname(abs)); assertOwnedPlain(abs); return { ok: true, path: abs, inside } }
-    if (realpathSync(dirname(abs)) !== dirname(abs)) return { ok: false, reason: 'symlinked-parent' }
-    const st = assertOwnedPlain(abs)
-    if (st && !st.isFile()) return { ok: false, reason: 'not-a-file' }
-    return { ok: true, path: abs, inside }
-  } catch (error) {
-    return { ok: false, reason: error?.code === 'ESYMLINK' ? 'symlink' : String(error?.message ?? error) } // ledger-exempt: returned as `reason`, the caller records it
-  }
-}
-let traceRejected = false
-/** One trace line; any problem is recorded (rejection once per process). */
-function traceWrite(session, obj) {
-  const want = process.env.COGNITEX_TRACE
-  if (!want) return
-  const t = traceTarget(want)
-  if (!t.ok) {
-    if (!traceRejected) { traceRejected = true; record(session, 'notice', { reason: 'trace-path-rejected', path: want, why: t.reason }) }
-    return
-  }
-  try {
-    appendSafe(t.path, JSON.stringify({ t: Date.now(), ...obj }) + '\n', { mkdir: false })
-  } catch (error) {
-    record(session, 'error', errData('COGNITEX_TRACE write', error))
-  }
-}
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -519,94 +310,8 @@ const warnedHeadroom = new WeakMap() // compaction service -> Set<contextWindow>
 const lastCompleted = new WeakMap() // agent -> last todo_write completed count
 const atSafePoint = new WeakSet() // agents with a pending safe boundary
 const nudgeState = new WeakMap() // agent -> { level, done }
-const recallLog = new Map() // seq -> { name, count, masked } — the adaptive policy's only state
 const guardRegistry = createGuardRegistry() // loop-guard state, recreated on config change
 
-// Operator notices (2026-12-26 scan, INVISIBLE-OUTPUTS): things the plugin
-// wants the OPERATOR to see — a safety feature died, a write failed,
-// compaction got more aggressive than configured. Log-only `warn()` never
-// reaches chat, so these are also queued and appended to the next tool result
-// of the owning session as one labeled `[cognitex notice …]` block: the same
-// transparent content-append the nudges use. Module-scoped like everything
-// else here, so notices survive a settings remount. Telemetry (info()) stays
-// log-only on purpose.
-const pendingNotices = new Map() // session id -> [text]
-const pendingGlobalNotices = [] // process-level notices with no owning session
-export function queueNotice(session, msg) {
-  const text = String(msg).replace(/^cognitex:\s*/, '')
-  const id = session?.id
-  const list = id ? (pendingNotices.get(id) ?? []) : pendingGlobalNotices
-  if (list.length >= 5) {
-    // A stuck warning loop must not flood chat; the overflow is counted and
-    // ledgered, and the count rides on the next delivered block.
-    droppedNotices.set(id ?? GLOBAL, (droppedNotices.get(id ?? GLOBAL) ?? 0) + 1)
-    record(session, 'notice', { reason: 'dropped-queue-full', text })
-    return
-  }
-  list.push(text)
-  if (id) pendingNotices.set(id, list)
-  record(session, 'notice', { reason: 'queued', text })
-}
-const GLOBAL = '\u0000global'
-const droppedNotices = new Map() // session id | GLOBAL -> notices dropped past the cap since the last delivery
-function formatNotices(list, dropped = 0) {
-  const more = dropped > 0 ? ` (+${dropped} more notices dropped; see the cognitex ledger)` : ''
-  return `[cognitex notice — plugin events you should see: ${list.join(' | ')}${more}]`
-}
-/** Pending notices of `session` (plus process-level ones) as one labeled block, or undefined. Does not drain. */
-function deliverNotices(session) {
-  const id = session?.id
-  const list = id ? pendingNotices.get(id) : undefined
-  if (list?.length) {
-    pendingNotices.delete(id)
-    const dropped = droppedNotices.get(id) ?? 0
-    droppedNotices.delete(id)
-    return { text: formatNotices(list, dropped), count: list.length, dropped }
-  }
-  if (pendingGlobalNotices.length) {
-    const dropped = droppedNotices.get(GLOBAL) ?? 0
-    droppedNotices.delete(GLOBAL)
-    const items = pendingGlobalNotices.splice(0)
-    return { text: formatNotices(items, dropped), count: items.length, dropped }
-  }
-  return undefined
-}
-export function takeNotices(session) {
-  return deliverNotices(session)?.text
-}
-/**
- * The agent went idle: any notice still queued has no tool result to ride on
- * until the next turn. Ledger them now (a reviewer sees them even if the chat
- * ends here); they stay queued and are still delivered on the next result.
- */
-function flushNoticesAtIdle(session) {
-  const id = session?.id
-  const list = id ? pendingNotices.get(id) : undefined
-  const dropped = droppedNotices.get(id) ?? 0
-  if (!list?.length && dropped === 0) return
-  record(session, 'notice', { reason: 'undelivered-at-idle', count: list?.length ?? 0, dropped, text: (list ?? []).join(' | ') })
-}
-
-// Seed the recall log from the persisted snapshot once per process (F2). A
-// corrupt/missing file simply starts fresh (loadRecallLogSnapshot never
-// throws). Rows keep their masking-session binding (`session`, 2026-12-27
-// review): a recall of a bare seq this session never masked does not bump
-// another session's count. Pre-fix snapshots have no binding and still count
-// (legacy behavior, one process generation).
-for (const entry of loadRecallLogSnapshot()) {
-  if (!recallLog.has(entry.seq)) recallLog.set(entry.seq, { name: entry.name, count: entry.count, masked: entry.masked, ...(entry.step !== undefined ? { step: entry.step } : {}), ...(entry.model ? { model: entry.model } : {}), ...(entry.session ? { session: entry.session } : {}) })
-}
-
-/** Throttled recall-log snapshot save (F2). Forced on every masking batch. */
-let lastRecallLogSave = 0
-function saveRecallLogSnapshotThrottled(force = false) {
-  const now = Date.now()
-  if (!force && now - lastRecallLogSave < RECALL_LOG_SAVE_THROTTLE_MS) return
-  lastRecallLogSave = now
-  saveRecallLogSnapshot([...recallLog.values()])
-}
-/** Min ms between two throttled snapshot saves. */
-const RECALL_LOG_SAVE_THROTTLE_MS = 5_000
 
 function body(ctx, config) {
   // --- 0. shared KV pool (see shared-pool.js) -----------------------------
@@ -1011,17 +716,7 @@ function body(ctx, config) {
   if (summaryMaxTokens !== false && !(Number.isInteger(summaryMaxTokens) && summaryMaxTokens > 0)) {
     throw new Error(`cognitex: summaryMaxTokens must be a positive integer, or false (got ${summaryMaxTokens})`)
   }
-  const dshVersion = detectDshVersion()
-  const compat = checkDshCompat(dshVersion)
-  const rewritesOk = compat.ok
-  if (compat.unknown) record(null, 'compat', { reason: 'dsh-version-unknown', tested: TESTED_DSH_RANGE })
-  if (!rewritesOk) {
-    record(null, 'compat', { reason: 'dsh-version-untested', dshVersion, tested: TESTED_DSH_RANGE, disabled: ['mask', 'curate', 'attribution'] })
-    if (!compatNoticed) {
-      compatNoticed = true
-      queueNotice(null, `cognitex: dsh ${dshVersion} is outside the tested range (>=${TESTED_DSH_RANGE.min} <${TESTED_DSH_RANGE.maxExclusive}); history rewrites (masking, attribution labels) are OFF. Compaction, anchor and loop guard still run.`)
-    }
-  }
+  const rewritesOk = historyRewritesAllowed()
   const mask = config.mask === false || !rewritesOk ? false : { ...MASK_DEFAULTS, ...(config.mask ?? {}) }
   const adaptive = parseAdaptiveConfig(config.adaptive)
   // T6: the recall log (module-scoped, W13) — one entry per masked id
@@ -2009,8 +1704,6 @@ const RECALL_MIN_ROOM_CHARS = 2000
 export const FULL_OUTPUT_MAX_AGE_MS = 48 * 60 * 60 * 1000
 /** Max recall ids a single `curate` call will process; extras are reported, not silently dropped. */
 export const CURATE_MAX_IDS = 20
-/** Max entries in the in-memory recall log; the oldest are evicted when it grows past this. */
-export const RECALL_LOG_MAX_ENTRIES = 256
 
 const RECALL_DESCRIPTION =
   'Get back the full original text of an older tool output that was hidden to save context. '
@@ -2100,24 +1793,6 @@ export function goalSurvivedOnSurface(session, fragment) {
   return false
 }
 
-/**
- * Record freshly hand-curated (dropped) outputs in the recall log so the
- * adaptive masking policy learns from them exactly like auto-masked ones
- * (REVIEW-2026-12-16 B4). Pure over the log + session; prunes to the cap.
- * @param {Map<number, { name?: string, count: number, masked?: boolean }>} recallLog
- * @param {any} session
- * @param {{ seq: number, message: any }[]} toDrop - the candidates that were masked.
- */
-export function logCuratedMasks(recallLog, session, toDrop) {
-  const calls = toolCallsById(session)
-  const route = session.requestContext?.()
-  const model = route?.provider && route?.model ? `${route.provider}/${route.model}` : undefined
-  for (const c of toDrop) {
-    const name = toolNameForCalls(calls, c.message)
-    if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true, ...(stepOf(session) !== undefined ? { step: stepOf(session) } : {}), ...(model ? { model } : {}), ...(session.id ? { session: session.id } : {}) })
-  }
-  pruneRecallLog(recallLog)
-}
 
 /**
  * The chats that actually hold KV right now: busy, same provider+model.
@@ -2224,32 +1899,6 @@ function sumOf(rows, key) {
   return rows.reduce((total, row) => total + (row[key] ?? 0), 0)
 }
 
-/** Values of the T6 recall log Map, as the array `adaptiveMasking` expects. */
-function recallLogEntries(log) {
-  return [...log.values()]
-}
-
-/**
- * Keep the in-memory recall log bounded. It grows every masking batch and is
- * the adaptive policy's only state; a process restart resets it (intended), so
- * evicting the oldest entries is consistent with "re-learn from scratch". Map
- * iteration order is insertion order, and recallOutput refreshes an entry's
- * recency when it is read back, so the front of the map is the longest-ago
- * masked-and-untouched ids — evict those first. Returns the count evicted.
- * @param {Map<number, { name?: string, count: number, masked?: boolean }>} log
- * @param {number} [max]
- * @returns {number} entries evicted
- */
-export function pruneRecallLog(log, max = RECALL_LOG_MAX_ENTRIES) {
-  if (!log || log.size <= max) return 0
-  let evicted = 0
-  for (const key of log.keys()) {
-    if (log.size <= max) break
-    log.delete(key)
-    evicted += 1
-  }
-  return evicted
-}
 
 
 /** Turn a per-class afterSteps multiplier into concrete per-class thresholds. */

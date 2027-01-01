@@ -1,7 +1,7 @@
 import './helpers/test-home.js'
 import { makeLiveSession } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { pruneRecallLog, RECALL_LOG_MAX_ENTRIES } from '../index.js'
+import { pruneRecallLog, RECALL_LOG_MAX_ENTRIES } from '../src/state/recall-log.js'
 
 console.log('curate: recall log is bounded and evicts oldest-first (LRU)...')
 {
@@ -34,7 +34,7 @@ console.log('curate: recall log is bounded and evicts oldest-first (LRU)...')
 
 // B4: logCuratedMasks records hand-curated drops in the recall log.
 {
-  const { logCuratedMasks } = await import('../index.js')
+  const { logCuratedMasks } = await import('../src/state/recall-log.js')
   const session = makeLiveSession([
     { type: 'assistant/message', data: { message: { role: 'assistant', content: [
       { type: 'tool-call', id: 'c1', name: 'bash', arguments: '{"command":"find /"}' },

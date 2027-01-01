@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 // pressure memo: same seq = cached state, new seq = re-read; stateOf is only
 // called on cache misses.
 {
-  const { pressureStateOf } = await import('../index.js')
+  const { pressureStateOf } = await import('../src/state/pressure-state.js')
   let calls = 0
   const projections = { stateOf: (_s, key) => { calls += 1; assert.equal(key, 'contextPressure'); return { contextWindow: 1000 } } }
   const session = { id: 's1', seq: 10 }

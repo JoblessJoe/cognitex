@@ -5,6 +5,8 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { compileBashCapPattern } from '../src/config/config-parsers.js'
+import { traceTarget } from '../src/debug/trace.js'
+import { checkDshCompat, setDshVersionForTest } from '../src/compat/dsh-compat.js'
 
 // ---- workstream F: files, config, compatibility ---------------------------
 {
@@ -73,25 +75,25 @@ import { compileBashCapPattern } from '../src/config/config-parsers.js'
   assert.ok(!/sandbox|its \/tmp is separate/.test(capBashText('z'.repeat(9000), 2000, '/h/o.txt')))
 
   // trace path
-  assert.equal(idx.traceTarget(join(COGNITEX_TEST_HOME, 't.jsonl')).ok, true)
-  assert.equal(idx.traceTarget(join(d, 'evil')).ok, false, 'symlink trace refused')
-  assert.equal(idx.traceTarget(join(root, 'linkdir', 'p.jsonl')).ok, false, 'symlinked parent refused')
+  assert.equal(traceTarget(join(COGNITEX_TEST_HOME, 't.jsonl')).ok, true)
+  assert.equal(traceTarget(join(d, 'evil')).ok, false, 'symlink trace refused')
+  assert.equal(traceTarget(join(root, 'linkdir', 'p.jsonl')).ok, false, 'symlinked parent refused')
 
   // compat gate
-  assert.equal(idx.checkDshCompat('0.2.2-rc.1').ok, true)
-  assert.equal(idx.checkDshCompat('0.2.0-rc.2').ok, true)
-  assert.equal(idx.checkDshCompat('0.1.9').ok, false)
-  assert.equal(idx.checkDshCompat('1.0.0').ok, false)
-  assert.equal(idx.checkDshCompat(undefined).ok, true, 'unknown version is allowed (recorded)')
+  assert.equal(checkDshCompat('0.2.2-rc.1').ok, true)
+  assert.equal(checkDshCompat('0.2.0-rc.2').ok, true)
+  assert.equal(checkDshCompat('0.1.9').ok, false)
+  assert.equal(checkDshCompat('1.0.0').ok, false)
+  assert.equal(checkDshCompat(undefined).ok, true, 'unknown version is allowed (recorded)')
   const mount = () => {
     const handlers = {}
     const self = { on(e, fn) { (handlers[e] ??= []).push(fn) }, get: () => undefined, inject() {}, tools: { register() {} }, logger: { info() {}, warn() {} }, plugin(spec) { spec.apply(self); return { dispose() {} } } }
     idx.apply(self, { anchor: false, loopGuard: false })
     return handlers
   }
-  idx.setDshVersionForTest('0.2.2-rc.1'); const okH = mount()
-  idx.setDshVersionForTest('9.0.0'); const badH = mount()
-  idx.setDshVersionForTest(undefined)
+  setDshVersionForTest('0.2.2-rc.1'); const okH = mount()
+  setDshVersionForTest('9.0.0'); const badH = mount()
+  setDshVersionForTest(undefined)
   assert.equal(badH['agent/pre-step'].length, okH['agent/pre-step'].length - 1, 'attribution relabel not mounted outside the tested range')
   const g = rf(ledgerPath(null), 'utf8').trim().split('\n').map(l => JSON.parse(l))
   assert.ok(g.some(r => r.kind === 'compat' && r.reason === 'dsh-version-untested'), 'gate ledgered')

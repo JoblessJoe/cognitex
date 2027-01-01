@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // Operator notices: warn()-class events also queue a labeled chat block so
 // the operator sees them (2026-12-26 INVISIBLE-OUTPUTS fix).
 {
-  const { queueNotice, takeNotices } = await import('../index.js')
+  const { queueNotice, takeNotices } = await import('../src/state/operator-notices.js')
   const session = { id: 'test-notice-session' }
   assert.equal(takeNotices(session), undefined, 'nothing queued: no notice')
   queueNotice(session, 'cognitex: anchor write failed')
@@ -28,7 +28,7 @@ import { readFileSync } from 'node:fs'
 }
 
 {
-  const { queueNotice, takeNotices } = await import('../index.js')
+  const { queueNotice, takeNotices } = await import('../src/state/operator-notices.js')
   const { ledgerPath } = await import('../src/infra/ledger.js')
   const sess = { id: 'notice-ledger' }
   for (let i = 0; i < 8; i += 1) queueNotice(sess, `cognitex: n${i}`)
