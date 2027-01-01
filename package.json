@@ -1,6 +1,6 @@
 {
   "name": "cognitex",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "Context engineering for local LLMs: a durable goal anchor, loop guard, safe-point compaction, and output masking so small models stay on track over long agentic tasks.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/cognitex",
@@ -25,8 +25,8 @@
     "goal-anchor",
     "loop-detection",
     "context-management",
-    "\u4e0a\u4e0b\u6587\u538b\u7f29",
-    "dsh\u63d2\u4ef6"
+    "上下文压缩",
+    "dsh插件"
   ],
   "dsh": {
     "bundle": {
@@ -47,7 +47,7 @@
   "dshhub": {
     "schemaVersion": 1,
     "displayName": "Cognitex",
-    "summary": "Keeps long agent sessions on track: a durable goal anchor, loop detection, safe-point compaction, and recallable hiding of stale tool output \u2014 built for local models with small context windows.",
+    "summary": "Keeps long agent sessions on track: a durable goal anchor, loop detection, safe-point compaction, and recallable hiding of stale tool output — built for local models with small context windows.",
     "categories": [
       "Sessions & Messages",
       "Tools & Capabilities"
