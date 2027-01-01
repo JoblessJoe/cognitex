@@ -134,19 +134,11 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sc-note' }, 'Each running chat is guaranteed ' + compact(share.fairShare) + '; unused room goes to whoever needs it.'));
     }
 
-    function Meter(props) {
-      const sessionId = props.sessionId;
-      // Same numerator and breakdown as dsh's own meter.
-      const pressure = props.useProjection ? props.useProjection('contextPressure') : undefined;
-      const breakdown = props.useProjection ? props.useProjection('contextBreakdown') : undefined;
-      const [share, setShare] = React.useState(null);
-      // Compaction count is served on every session poll (pool or not), so
-      // it gets its own state — `share` stays null off a shared-KV profile
-      // and must not gate this row.
-      const [compactionCount, setCompactionCount] = React.useState(undefined);
-      const [open, setOpen] = React.useState(false);
-      const rootRef = React.useRef(null);
-      const panelRef = React.useRef(null);
+    /**
+     * Poll the host route for this chat's window (W12: no polling at all while
+     * the tab is hidden; 3 s with the panel open, 15 s with it closed).
+     */
+    function usePolledWindow(sessionId, open, setShare, setCompactionCount) {
       React.useEffect(() => {
         if (!sessionId) return undefined;
         let alive = true;
@@ -158,8 +150,6 @@ window.__ModuleLoader__.load({
             setCompactionCount(typeof d?.compactions === 'number' ? d.compactions : undefined);
           })
           .catch(() => {});
-        // W12: no polling at all while the tab is hidden; 3 s with the panel
-        // open, 15 s with it closed.
         const period = open ? POLL_MS : POLL_MS_IDLE;
         const start = () => { if (timer === null && !document.hidden) { poll(); timer = setInterval(poll, period); } };
         const stop = () => { if (timer !== null) { clearInterval(timer); timer = null; } };
@@ -168,35 +158,38 @@ window.__ModuleLoader__.load({
         document.addEventListener('visibilitychange', onVisibility);
         return () => { alive = false; stop(); document.removeEventListener('visibilitychange', onVisibility); };
       }, [sessionId, open]);
+    }
 
-      const used = pressure && (pressure.projectedTokens !== undefined ? pressure.projectedTokens : pressure.pressureTokens);
-      const window = share ? share.contextWindow : pressure && pressure.contextWindow;
-      const available = used !== undefined && !!window;
-      const position = useAnchoredPosition({ open: open && available, anchorRef: rootRef, panelRef, side: 'top', gap: 8, margin: 12 });
-      useDismissOnOutsidePointer(rootRef, open && available, setOpen, panelRef);
+    /** Close the panel on Escape while it is open. */
+    function useCloseOnEscape(open, setOpen) {
       React.useEffect(() => {
         if (!open) return undefined;
         const onKey = e => { if (e.key === 'Escape') setOpen(false); };
         document.addEventListener('keydown', onKey);
         return () => document.removeEventListener('keydown', onKey);
       }, [open]);
-      // Hide dsh's built-in meter only while ours is actually showing (fail-open).
+    }
+
+    /** Hide dsh's built-in meter only while ours is actually showing (fail-open). */
+    function useHideBuiltInMeter(available) {
       React.useEffect(() => {
         if (!available) return undefined;
         document.documentElement.setAttribute('data-sc-ready', '');
         return () => document.documentElement.removeAttribute('data-sc-ready');
       }, [available]);
-      if (!available) return null;
+    }
 
-      const percent = Math.min(100, Math.round(used / window * 100));
-      const reading = percent + '%';
-      const label = reading + ' of context used' + (share && share.tight ? ' — shared pool is tight' : '');
+    /** The colored bar segments: by system/tools/messages when the breakdown is known, else one total segment. */
+    function meterSegments(percent, breakdown) {
       const total = breakdown ? breakdown.systemTokens + breakdown.toolsTokens + breakdown.messageTokens : 0;
-      const segments = (total > 0
+      return (total > 0
         ? ROWS.map(r => ({ key: r.key, color: r.color, width: percent * breakdown[r.key] / total }))
         : [{ key: 'total', color: '', width: percent }]).filter(s => s.width > 0);
+    }
 
-      const panel = h('div', {
+    /** The open panel: header, bar, figures and (on a shared pool) the pool view. */
+    function meterPanel({ panelRef, position, reading, used, window, segments, breakdown, compactionCount, share }) {
+      return h('div', {
         ref: panelRef, className: 'sc-panel', role: 'dialog', 'aria-label': 'Context used',
         style: position || { visibility: 'hidden', left: 0, top: 0 },
       },
@@ -216,20 +209,56 @@ window.__ModuleLoader__.load({
           share ? null : row('used', 'Used', '~' + exact(used)),
           share ? null : row('window', 'Context window', exact(window))),
         share && share.chats ? poolView(share) : null);
+    }
+
+    /** The composer trigger: a small ring plus the percentage; opens the panel. */
+    function meterTrigger({ label, open, setOpen, percent, reading }) {
+      return h(Tooltip, { label: label, side: 'top', delayMs: 200, disabled: open, portal: true },
+        h('button', {
+          type: 'button', className: 'sc-trigger', 'aria-label': label,
+          'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: () => setOpen(!open),
+        },
+          h('svg', { viewBox: '0 0 14 14', width: 14, height: 14, 'aria-hidden': true },
+            h('circle', { className: 'sc-track', cx: 7, cy: 7, r: RADIUS }),
+            h('circle', {
+              className: 'sc-fill', cx: 7, cy: 7, r: RADIUS,
+              strokeDasharray: (CIRCUMFERENCE * percent / 100) + ' ' + CIRCUMFERENCE, transform: 'rotate(-90 7 7)',
+            })),
+          h('span', null, reading)));
+    }
+
+    function Meter(props) {
+      const sessionId = props.sessionId;
+      // Same numerator and breakdown as dsh's own meter.
+      const pressure = props.useProjection ? props.useProjection('contextPressure') : undefined;
+      const breakdown = props.useProjection ? props.useProjection('contextBreakdown') : undefined;
+      const [share, setShare] = React.useState(null);
+      // Compaction count is served on every session poll (pool or not), so
+      // it gets its own state — `share` stays null off a shared-KV profile
+      // and must not gate this row.
+      const [compactionCount, setCompactionCount] = React.useState(undefined);
+      const [open, setOpen] = React.useState(false);
+      const rootRef = React.useRef(null);
+      const panelRef = React.useRef(null);
+      usePolledWindow(sessionId, open, setShare, setCompactionCount);
+
+      const used = pressure && (pressure.projectedTokens !== undefined ? pressure.projectedTokens : pressure.pressureTokens);
+      const window = share ? share.contextWindow : pressure && pressure.contextWindow;
+      const available = used !== undefined && !!window;
+      const position = useAnchoredPosition({ open: open && available, anchorRef: rootRef, panelRef, side: 'top', gap: 8, margin: 12 });
+      useDismissOnOutsidePointer(rootRef, open && available, setOpen, panelRef);
+      useCloseOnEscape(open, setOpen);
+      useHideBuiltInMeter(available);
+      if (!available) return null;
+
+      const percent = Math.min(100, Math.round(used / window * 100));
+      const reading = percent + '%';
+      const label = reading + ' of context used' + (share && share.tight ? ' — shared pool is tight' : '');
+      const segments = meterSegments(percent, breakdown);
+      const panel = meterPanel({ panelRef, position, reading, used, window, segments, breakdown, compactionCount, share });
 
       return h('span', { ref: rootRef, className: 'sc-meter', 'data-tight': share && share.tight ? '' : undefined },
-        h(Tooltip, { label: label, side: 'top', delayMs: 200, disabled: open, portal: true },
-          h('button', {
-            type: 'button', className: 'sc-trigger', 'aria-label': label,
-            'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: () => setOpen(!open),
-          },
-            h('svg', { viewBox: '0 0 14 14', width: 14, height: 14, 'aria-hidden': true },
-              h('circle', { className: 'sc-track', cx: 7, cy: 7, r: RADIUS }),
-              h('circle', {
-                className: 'sc-fill', cx: 7, cy: 7, r: RADIUS,
-                strokeDasharray: (CIRCUMFERENCE * percent / 100) + ' ' + CIRCUMFERENCE, transform: 'rotate(-90 7 7)',
-              })),
-            h('span', null, reading))),
+        meterTrigger({ label, open, setOpen, percent, reading }),
         open ? (createPortal ? createPortal(panel, document.body) : panel) : null);
     }
 
@@ -285,14 +314,12 @@ window.__ModuleLoader__.load({
         onChange: e => p.set(e.target.value === '' ? '' : Number(e.target.value)) });
       return p.unit ? h('span', { className: 'scs-numw' }, input, p.unit) : input;
     }
-    function SettingsCard({ form }) {
-      const snap = React.useSyncExternalStore(fn => form.subscribe(fn), () => form.getSnapshot());
-      const v = (snap && snap.value) || {};
-      // Draft of the flat values the card edits; null = untouched.
-      // F4: host-served effective values win over the local fallbacks, so the
-      // card can never show numbers the host does not act on.
-      const E = effective || D;
-      const live = {
+    /**
+     * The flat values the card edits, read from the saved config `v` with the
+     * host-served effective defaults `E` filling the gaps.
+     */
+    function liveSettings(v, E) {
+      return {
         auto: v.safePointRatio !== false, safe: Math.round((typeof v.safePointRatio === 'number' ? v.safePointRatio : E.safe) * 100),
         hardOn: v.hardRatio !== false, hard: Math.round((typeof v.hardRatio === 'number' ? v.hardRatio : E.hard) * 100),
         nudge: v.nudge !== false, within: Math.round(((v.nudge && v.nudge.within) || E.within) * 100), step: Math.round(((v.nudge && v.nudge.step) || E.step) * 100),
@@ -300,6 +327,81 @@ window.__ModuleLoader__.load({
         bashOn: v.bashMaxChars !== false, bash: typeof v.bashMaxChars === 'number' ? v.bashMaxChars : E.bash,
         hints: v.summaryHints !== false, adaptive: v.adaptive !== false,
       };
+    }
+
+    /** The `set` operations that save the card's current values (`val(key)`) into the config form. */
+    function settingOps(val, v, E) {
+      const safe = val('safe') / 100;
+      return [
+        ['safePointRatio', val('auto') ? safe : false],
+        ['hardRatio', val('hardOn') ? val('hard') / 100 : false],
+        ['nudge', val('nudge') ? { threshold: val('auto') ? safe : ((E.nudgeThreshold !== undefined ? E.nudgeThreshold : D.safe)), within: val('within') / 100, step: val('step') / 100 } : false],
+        ['mask', val('mask') ? Object.assign({}, v.mask && typeof v.mask === 'object' ? v.mask : {}, { afterSteps: val('after'), minChars: val('minChars') }) : false],
+        ['bashMaxChars', val('bashOn') ? val('bash') : false],
+        ['summaryHints', val('hints')],
+        ['adaptive', val('adaptive')],
+      ].map(([k, value]) => ({ op: 'set', path: [k], value }));
+    }
+
+    function whenToCompactSection(val, set) {
+      return h('section', { className: 'scs-card' },
+        h('h3', { className: 'scs-h' }, 'When to compact'),
+        h(Row, { label: 'Compact by itself', hint: '' },
+          h(Toggle, { on: val('auto'), set: set('auto'), label: 'Compact by itself' })),
+        h(Row, { label: 'Threshold (% of window)', hint: 'Default 65' },
+          h(Num, { value: val('safe'), min: 20, max: 95, unit: '%', set: set('safe'), disabled: !val('auto') })),
+        h(Row, { label: 'Emergency compaction', hint: 'Any step, even mid-task' },
+          h(Toggle, { on: val('hardOn'), set: set('hardOn'), label: 'Emergency compaction' })),
+        h(Row, { label: 'Emergency level (% of window)', hint: 'Default 85' },
+          h(Num, { value: val('hard'), min: 50, max: 98, unit: '%', set: set('hard'), disabled: !val('hardOn') })),
+        h(Row, { label: 'Remind the agent', hint: 'One-line note; the agent decides' },
+          h(Toggle, { on: val('nudge'), set: set('nudge'), label: 'Remind the agent' })),
+        h(Row, { label: 'First reminder (% before threshold)', hint: 'Default 15' },
+          h(Num, { value: val('within'), min: 2, max: 50, unit: '%', set: set('within'), disabled: !val('nudge') })),
+        h(Row, { label: 'Repeat every (%)', hint: '' },
+          h(Num, { value: val('step'), min: 1, max: 25, unit: '%', set: set('step'), disabled: !val('nudge') })));
+    }
+
+    function saveContextSection(val, set) {
+      return h('section', { className: 'scs-card' },
+        h('h3', { className: 'scs-h' }, 'Save context'),
+        h(Row, { label: 'Hide old tool output', hint: 'Recallable by the agent' },
+          h(Toggle, { on: val('mask'), set: set('mask'), label: 'Hide old tool output' })),
+        h(Row, { label: 'Old after (steps)', hint: '' },
+          h(Num, { value: val('after'), min: 1, max: 50, unit: ' steps', set: set('after'), disabled: !val('mask') })),
+        h(Row, { label: 'Only if bigger than (characters)', hint: '' },
+          h(Num, { value: val('minChars'), min: 100, step: 100, unit: ' chars', set: set('minChars'), disabled: !val('mask') })),
+        h(Row, { label: 'Cut long bash output', hint: 'Full text saved to a file' },
+          h(Toggle, { on: val('bashOn'), set: set('bashOn'), label: 'Cut long bash output' })),
+        h(Row, { label: 'Bash limit (characters)', hint: '' },
+          h(Num, { value: val('bash'), min: 1000, step: 500, unit: ' chars', set: set('bash'), disabled: !val('bashOn') })));
+    }
+
+    function summariesSection(val, set) {
+      return h('section', { className: 'scs-card' },
+        h('h3', { className: 'scs-h' }, 'Summaries'),
+        h(Row, { label: 'Guide the summary', hint: '' },
+          h(Toggle, { on: val('hints'), set: set('hints'), label: 'Guide the summary' })),
+        h(Row, { label: 'Learn what to hide', hint: '' },
+          h(Toggle, { on: val('adaptive'), set: set('adaptive'), label: 'Learn what to hide' })));
+    }
+
+    /** The sticky Discard / Save bar, shown while there are unsaved edits or a status note. */
+    function saveBar({ dirty, note, busy, discard, save }) {
+      return dirty || note ? h('div', { className: 'scs-bar' },
+        note ? h('span', { className: note.startsWith('Not') ? 'scs-err' : 'scs-hint' }, note) : null,
+        dirty ? h('button', { type: 'button', className: 'scs-btn', disabled: busy, onClick: discard }, 'Discard') : null,
+        dirty ? h('button', { type: 'button', className: 'scs-btn primary', disabled: busy, onClick: save }, 'Save') : null) : null;
+    }
+
+    function SettingsCard({ form }) {
+      const snap = React.useSyncExternalStore(fn => form.subscribe(fn), () => form.getSnapshot());
+      const v = (snap && snap.value) || {};
+      // Draft of the flat values the card edits; null = untouched.
+      // F4: host-served effective values win over the local fallbacks, so the
+      // card can never show numbers the host does not act on.
+      const E = effective || D;
+      const live = liveSettings(v, E);
       const [draft, setDraft] = React.useState({});
       const [note, setNote] = React.useState('');
       const [busy, setBusy] = React.useState(false);
@@ -309,61 +411,16 @@ window.__ModuleLoader__.load({
       const save = async () => {
         setBusy(true); setNote('');
         try {
-          const g = k => val(k);
-          const safe = g('safe') / 100;
-          const ops = [
-            ['safePointRatio', g('auto') ? safe : false],
-            ['hardRatio', g('hardOn') ? g('hard') / 100 : false],
-            ['nudge', g('nudge') ? { threshold: g('auto') ? safe : ((E.nudgeThreshold !== undefined ? E.nudgeThreshold : D.safe)), within: g('within') / 100, step: g('step') / 100 } : false],
-            ['mask', g('mask') ? Object.assign({}, v.mask && typeof v.mask === 'object' ? v.mask : {}, { afterSteps: g('after'), minChars: g('minChars') }) : false],
-            ['bashMaxChars', g('bashOn') ? g('bash') : false],
-            ['summaryHints', g('hints')],
-            ['adaptive', g('adaptive')],
-          ].map(([k, value]) => ({ op: 'set', path: [k], value }));
-          if (!(await form.mutate(ops, form.getSnapshot().revision))) throw new Error('dsh refused the settings');
+          if (!(await form.mutate(settingOps(val, v, E), form.getSnapshot().revision))) throw new Error('dsh refused the settings');
           setDraft({}); setNote('Saved.');
         } catch (e) { setNote('Not saved: ' + ((e && e.message) || e)); }
         setBusy(false);
       };
       return h('div', { className: 'scs' }, h('style', null, SCSS),
-        h('section', { className: 'scs-card' },
-          h('h3', { className: 'scs-h' }, 'When to compact'),
-          h(Row, { label: 'Compact by itself', hint: '' },
-            h(Toggle, { on: val('auto'), set: set('auto'), label: 'Compact by itself' })),
-          h(Row, { label: 'Threshold (% of window)', hint: 'Default 65' },
-            h(Num, { value: val('safe'), min: 20, max: 95, unit: '%', set: set('safe'), disabled: !val('auto') })),
-          h(Row, { label: 'Emergency compaction', hint: 'Any step, even mid-task' },
-            h(Toggle, { on: val('hardOn'), set: set('hardOn'), label: 'Emergency compaction' })),
-          h(Row, { label: 'Emergency level (% of window)', hint: 'Default 85' },
-            h(Num, { value: val('hard'), min: 50, max: 98, unit: '%', set: set('hard'), disabled: !val('hardOn') })),
-          h(Row, { label: 'Remind the agent', hint: 'One-line note; the agent decides' },
-            h(Toggle, { on: val('nudge'), set: set('nudge'), label: 'Remind the agent' })),
-          h(Row, { label: 'First reminder (% before threshold)', hint: 'Default 15' },
-            h(Num, { value: val('within'), min: 2, max: 50, unit: '%', set: set('within'), disabled: !val('nudge') })),
-          h(Row, { label: 'Repeat every (%)', hint: '' },
-            h(Num, { value: val('step'), min: 1, max: 25, unit: '%', set: set('step'), disabled: !val('nudge') }))),
-        h('section', { className: 'scs-card' },
-          h('h3', { className: 'scs-h' }, 'Save context'),
-          h(Row, { label: 'Hide old tool output', hint: 'Recallable by the agent' },
-            h(Toggle, { on: val('mask'), set: set('mask'), label: 'Hide old tool output' })),
-          h(Row, { label: 'Old after (steps)', hint: '' },
-            h(Num, { value: val('after'), min: 1, max: 50, unit: ' steps', set: set('after'), disabled: !val('mask') })),
-          h(Row, { label: 'Only if bigger than (characters)', hint: '' },
-            h(Num, { value: val('minChars'), min: 100, step: 100, unit: ' chars', set: set('minChars'), disabled: !val('mask') })),
-          h(Row, { label: 'Cut long bash output', hint: 'Full text saved to a file' },
-            h(Toggle, { on: val('bashOn'), set: set('bashOn'), label: 'Cut long bash output' })),
-          h(Row, { label: 'Bash limit (characters)', hint: '' },
-            h(Num, { value: val('bash'), min: 1000, step: 500, unit: ' chars', set: set('bash'), disabled: !val('bashOn') }))),
-        h('section', { className: 'scs-card' },
-          h('h3', { className: 'scs-h' }, 'Summaries'),
-          h(Row, { label: 'Guide the summary', hint: '' },
-            h(Toggle, { on: val('hints'), set: set('hints'), label: 'Guide the summary' })),
-          h(Row, { label: 'Learn what to hide', hint: '' },
-            h(Toggle, { on: val('adaptive'), set: set('adaptive'), label: 'Learn what to hide' }))),
-        dirty || note ? h('div', { className: 'scs-bar' },
-          note ? h('span', { className: note.startsWith('Not') ? 'scs-err' : 'scs-hint' }, note) : null,
-          dirty ? h('button', { type: 'button', className: 'scs-btn', disabled: busy, onClick: () => setDraft({}) }, 'Discard') : null,
-          dirty ? h('button', { type: 'button', className: 'scs-btn primary', disabled: busy, onClick: save }, 'Save') : null) : null);
+        whenToCompactSection(val, set),
+        saveContextSection(val, set),
+        summariesSection(val, set),
+        saveBar({ dirty, note, busy, discard: () => setDraft({}), save }));
     }
 
     function apply(ctx) {
