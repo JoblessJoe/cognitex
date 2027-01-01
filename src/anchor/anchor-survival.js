@@ -59,7 +59,7 @@ export function latestSummaryText(session) {
  * still carry what must survive? Compaction summaries measurably drop task
  * constraints (arXiv 2610.31778: ~1/3 of rules gone after the FIRST summary,
  * growing with every compaction), and the goal fragment is the plugin's core
- * guarantee — so verify it, don't assume it. Pure; index.js wires the warn.
+ * guarantee — so verify it, don't assume it. Pure; anchor-post-compaction.js wires the warn.
  *
  * The goal counts as SURVIVED when EITHER the summary still carries the
  * fragment OR any retained (non-checkpoint, non-anchor) message does: the

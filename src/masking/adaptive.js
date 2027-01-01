@@ -2,14 +2,14 @@
  * T6: adaptive masking — the mask policy learns from what the model actually
  * does with `recall_output`, instead of trusting a fixed 4-step age heuristic.
  *
- * The only state is the plugin's recall log (index.js): every recall is one
+ * The only state is the plugin's recall log (state/recall-log.js): every recall is one
  * entry. The log is module-scoped (survives a settings remount) and its
  * per-class aggregates are ALSO persisted to ~/.dsh/cognitex/recall-log.json,
  * so the policy survives a process restart instead of re-learning from zero
- * (REVIEW-2026-12-16 W13/F2). This module is pure over that log so test.js
+ * (REVIEW-2026-12-16 W13/F2). This module is pure over that log so the tests
  * can drive it without a running harness.
  *
- * Feedback loop (computed once per safe point, in index.js):
+ * Feedback loop (computed once per safe point, in mask-stale-output.js):
  *   - a class (tool name) whose masked ids are never recalled is cheap to mask
  *     -> bias the T5 ordering toward it (higher effective weight);
  *   - a class recalled >=2x often matters -> keep it visible longer (raise the

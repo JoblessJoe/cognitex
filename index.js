@@ -4,7 +4,7 @@
  * ever being interrupted by dsh's automatic token-threshold trigger. Also
  * registers `context_status`, so the model can check real, current token
  * usage against its actual context window on demand instead of guessing
- * whether "the conversation feels long" — see context-status.js.
+ * whether "the conversation feels long" — see src/context/context-usage.js.
  *
  * Calls `ctx.compaction.compactRegion()` directly — NOT `compactNow()` (what
  * the human `/compact` command uses). `compactRegion` doesn't require an

@@ -190,7 +190,7 @@ function noteCompactionRequest(options) {
  * W10: the one-line check the plugin calls from its pre-step housekeeping —
  * warn ONCE when compaction requests are flowing but none matched the marker
  * (the instruction text changed upstream and the terse swap is dead).
- * Pure; index.js wires the warn. `readState` is injectable for tests.
+ * Pure; terse-summary-hook.js wires the warn. `readState` is injectable for tests.
  * @param {{ threshold?: number, warn: () => void, readState?: () => { compactionRequests: number, unmatched: number, warned: boolean } }} deps
  * @returns {boolean} true when the warning was just emitted.
  */

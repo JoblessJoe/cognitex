@@ -8,7 +8,7 @@
  *
  * The engine's config is a frozen snapshot, so the reference is replaced,
  * not mutated (same technique as `dsh-compaction-threshold`). Values the user
- * set lower on purpose are kept. Pure; index.js applies it to the live
+ * set lower on purpose are kept. Pure; engine-tuning.js applies it to the live
  * preset engine on `agent/pre-step`.
  */
 

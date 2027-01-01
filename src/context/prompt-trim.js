@@ -70,7 +70,7 @@ export const SUMMARY_HINTS_SECTION_NAME = 'cognitex: compaction guidance'
  * original goal / the reason the task exists is exactly what makes a long
  * agent drift. "Quote, do not paraphrase" and "with the rationale" are the
  * two protections that survive a small-model summarizer best. This is
- * defense-in-depth only — the durable guarantee is the anchor file (anchor.js),
+ * defense-in-depth only — the durable guarantee is the anchor file (anchor-file-render.js),
  * which lives outside the conversation the summarizer rewrites.
  */
 export const DEFAULT_SUMMARY_HINTS =

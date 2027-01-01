@@ -5,7 +5,7 @@ import { createLoopGuard } from './loop-guard-core.js'
  * change remounts the plugin body, which used to wipe every agent's strikes,
  * dead-end flags and pending warns — a mid-run settings edit could re-arm a
  * loop the guard had already denied. The registry lives at module scope in
- * index.js, so the state survives remounts; when the loop-guard CONFIG
+ * register-loop-guard.js, so the state survives remounts; when the loop-guard CONFIG
  * changes, the guards are recreated fresh (new policy, new strikes).
  */
 export function createGuardRegistry() {

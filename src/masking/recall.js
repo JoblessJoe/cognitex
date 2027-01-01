@@ -1,5 +1,5 @@
 /**
- * Read-back for masked tool output: the lossless half of mask.js (idea from
+ * Read-back for masked tool output: the lossless half of mask-results.js (idea from
  * `dsh-compaction-vcc`'s `recall` tool). The session log is append-only, so a
  * masked or pruned result's original is still there; replacements cite it
  * through `sourceEventSeqs`, which this walks back to the first original.

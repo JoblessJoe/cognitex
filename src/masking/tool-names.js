@@ -8,7 +8,7 @@ export const DEFAULT_READ_TOOLS = ['read']
 // stale by either is detected by supersededReads. `apply_patch` cannot be
 // tracked (its args are a single `input` patch text, no file_path) — profiles
 // that use it should add their own writeTools entry if they care.
-// One list shared with loop-guard.js: a successful call to any of these means
+// One list shared with the loop guard (bash-mutation.js): a successful call to any of these means
 // the world changed. (apply_patch has no file_path, so supersededReads skips it.)
 export const MUTATING_TOOLS = ['write', 'edit', 'multi_edit', 'apply_patch', 'notebook_edit']
 export const DEFAULT_WRITE_TOOLS = MUTATING_TOOLS

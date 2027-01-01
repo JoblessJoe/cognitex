@@ -107,7 +107,7 @@ function registerCompactionEndTelemetry(runtime) {
 
 /**
  * Task anchor: scaffold, refresh, stall watch, post-compaction re-injection
- * (see anchor.js). Fills in `runtime.anchorHooks` (no-ops while the anchor is
+ * (see anchor-file-render.js). Fills in `runtime.anchorHooks` (no-ops while the anchor is
  * off): `tick(agent, step, isBoundary)` per pre-step, and `compacted(agent)`
  * after any compaction so the next pre-step re-injects the anchor.
  */

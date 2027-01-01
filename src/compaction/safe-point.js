@@ -6,7 +6,7 @@
  * past `ratio` of the context window — below core's own 90% backstop
  * (thresholdRatio), which fires wherever the step happens to land.
  *
- * Pure helpers only; index.js wires them to `tools/post-execute` and
+ * Pure helpers only; safe-point-hooks.js and pre-step-hook.js wire them to `tools/post-execute` and
  * `agent/pre-step`.
  */
 

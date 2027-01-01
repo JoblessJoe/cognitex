@@ -324,11 +324,12 @@ Requires Node 22+. Plain JS, no build step — `git clone`, `pnpm install`, done
 git clone https://github.com/JoblessJoe/cognitex.git
 cd cognitex
 pnpm install
-node test.js
+npm test
 ```
 
-`test.js` is a pure unit-test check of the plugin's logic (range selection, masking, recall,
-caps, adaptive policy, summary hints, …) — no live dsh/Ollama session required.
+`test/` holds pure unit tests of the plugin's logic (range selection, masking, recall,
+caps, adaptive policy, summary hints, …), one file per module, run in order by `test/run-all.js` —
+no live dsh/Ollama session required.
 
 ## Transparency
 
@@ -434,8 +435,8 @@ compaction-summary, engine-tune, reply-cap, terse-swap, attribution, notice, can
   host's `dsh-session` exports `appendPluginRecord`); otherwise, or if that append throws, an append-only
   `~/.dsh/cognitex/ledger/<session-id>.jsonl` (file 0600, dir 0700; process-level events in `_global.jsonl`).
 - **Errors:** every `catch` records `kind: "error"` and carries on. Identical repeated errors are written
-  the 1st-3rd time, then at 10/100/1000 with a `repeats` count. `test.js` fails if a `catch` has no `record(`
-  call or `// ledger-exempt: reason` (`client.js`, browser code, is out of scope).
+  the 1st-3rd time, then at 10/100/1000 with a `repeats` count. `test/source-scan.test.js` fails if a `catch` has no `record(`
+  call or `// ledger-exempt: reason` (`src/client/client.js`, browser code, is out of scope).
 - **Notices:** queued, delivered and dropped notices are all ledgered; a delivered block says how many were
   dropped past the 5-per-session cap, and notices still queued when the agent goes idle are ledgered then.
 - **Bash cap:** the full output is kept at `~/.dsh/cognitex/outputs/<session>/<callId>.txt` (dir 0700, file

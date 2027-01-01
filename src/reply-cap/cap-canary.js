@@ -7,7 +7,7 @@
  * silently and compaction-basic's trigger math silently changes (the
  * "~33% compaction" bug comes back with no signal). Every step issues
  * exactly one request, so `threshold` steps with zero hook fires means the
- * hook is dead: warn once. Pure; index.js wires the counters.
+ * hook is dead: warn once. Pure; reply-cap-hook.js wires the counters.
  * @param {{ threshold?: number, warn: () => void }} deps
  */
 export function createCapCanary({ threshold = 8, warn }) {

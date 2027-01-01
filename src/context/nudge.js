@@ -2,7 +2,7 @@
  * Compaction nudges: as usage nears the compaction threshold, append a short
  * reminder to tool results so the MODEL decides when to call compact_now
  * (job done = good time). Fires once per step band, never before the band.
- * Pure helpers; index.js wires them to `tools/post-execute`.
+ * Pure helpers; nudge-hook.js wires them to `tools/post-execute`.
  */
 
 export const NUDGE_DEFAULTS = { within: 0.15, step: 0.05 }

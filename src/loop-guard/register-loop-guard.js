@@ -7,7 +7,7 @@ import { createGuardRegistry } from './guard-registry.js'
 const guardRegistry = createGuardRegistry()
 
 /**
- * Loop guard v2 (see loop-guard.js) replaces dsh-loop-breaker v1: near-dup
+ * Loop guard v2 (see loop-guard-core.js) replaces dsh-loop-breaker v1: near-dup
  * detection, a warn rung before the deny rung, alternation (A-B-A-B)
  * detection, and error-blind retries. Listeners are registered on this
  * plugin's own ctx, so a volatile settings change (which remounts the plugin

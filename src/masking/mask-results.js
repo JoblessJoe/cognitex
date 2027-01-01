@@ -15,7 +15,7 @@
  * the KV cache up to the first changed token).
  *
  * The scanning and content helpers are pure over a session-shaped object, so
- * test.js can drive them without a running harness.
+ * the tests can drive them without a running harness.
  */
 
 import { record, errData, sha256 } from '../infra/ledger.js'
@@ -51,7 +51,7 @@ export function maskedContent(blocks, seq, previewChars, markerFor = staleMarker
  * Mask `candidates` in place through dsh's prune protocol.
  * @param {any} session - live dsh session (`append`).
  * @param {{ seq: number, event: any, message: any, reason?: string }[]} candidates - a `reason`
- *   marks an outdated file read (reads.js): no preview, a different marker.
+ *   marks an outdated file read (superseded-reads.js): no preview, a different marker.
  * @param {{ previewChars: number, estimate: (message: any) => number, freeze: (message: any) => any }} deps
  * @returns {{ masked: number, tokensSaved: number, items: { seq: number, outdated: boolean, tokensBefore: number, tokensAfter: number, beforeSha256: string, afterSha256: string }[] }}
  *   `items`: what changed, with sha256 of the text before and after, for the ledger.

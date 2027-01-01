@@ -9,7 +9,7 @@
  * "compact, think, compact again" loop.
  *
  * This plugin cannot change that service's frozen config at runtime; it can
- * only spot the case and say how to fix it. Pure helpers; index.js wires
+ * only spot the case and say how to fix it. Pure helpers; engine-tuning.js wires
  * them to `agent/pre-step`.
  */
 
