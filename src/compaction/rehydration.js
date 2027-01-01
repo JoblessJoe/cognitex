@@ -1,4 +1,4 @@
-import { renderAnchorInjection } from '../anchor/anchor.js'
+import { renderAnchorInjection } from '../anchor/anchor-injection-text.js'
 
 /**
  * T4: the one-line rehydration hint appended to a successful compact_now

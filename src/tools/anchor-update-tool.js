@@ -1,5 +1,6 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { SEC_DECISIONS, SEC_SUCCESS, SEC_WHY, readAnchorFile, replaceAnchorSection, writeAnchorFile } from '../anchor/anchor.js'
+import { SEC_DECISIONS, SEC_SUCCESS, SEC_WHY, replaceAnchorSection } from '../anchor/anchor-sections.js'
+import { readAnchorFile, writeAnchorFile } from '../anchor/anchor-file-io.js'
 import { anchorPathFor } from '../anchor/anchor-paths.js'
 import { record } from '../infra/ledger.js'
 

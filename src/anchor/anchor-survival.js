@@ -1,4 +1,4 @@
-import { ANCHOR_NOTICE } from './anchor.js'
+import { ANCHOR_NOTICE } from './anchor-injection-text.js'
 
 /**
  * True when some message on the surface still contains the goal fragment.

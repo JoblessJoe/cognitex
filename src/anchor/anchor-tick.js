@@ -1,10 +1,12 @@
 import { existsSync } from 'node:fs'
 import { record } from '../infra/ledger.js'
 import { queueNotice } from '../state/operator-notices.js'
-import {
-  SEC_GOAL, completedCountOf, createStallTracker, currentTodos, firstUserText, isCheckpointGoal, isRedirect,
-  latestHumanMessage, parseAnchorSections, readAnchorFile, renderAnchorFile, sectionBody, writeAnchorFile,
-} from './anchor.js'
+import { SEC_GOAL, parseAnchorSections, sectionBody } from './anchor-sections.js'
+import { completedCountOf, currentTodos } from './todo-plan.js'
+import { createStallTracker } from './stall-tracker.js'
+import { firstUserText, isCheckpointGoal, isRedirect, latestHumanMessage } from './goal-capture.js'
+import { readAnchorFile, writeAnchorFile } from './anchor-file-io.js'
+import { renderAnchorFile } from './anchor-file-render.js'
 import { anchorPathFor } from './anchor-paths.js'
 import { anchorState } from './anchor-state.js'
 
