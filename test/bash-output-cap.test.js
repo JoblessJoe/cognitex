@@ -66,7 +66,7 @@ console.log('bash: cap hook decision transform never throws, caps when it should
 
 // bash cap: head + tail kept, middle cut, pointer to saved file
 {
-  const { BASH_ERROR_TAIL_LINES, BASH_ERROR_LINE_PATTERN, capBashText } = await import('../src/masking/reads.js')
+  const { BASH_ERROR_TAIL_LINES, BASH_ERROR_LINE_PATTERN, capBashText } = await import('../src/bash-output/cap-bash-text.js')
   const text = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n') + '\nERROR: boom exit 1'
   const out = capBashText(text, 4000, '/tmp/x.txt')
   assert.ok(out.length < 4300, `capped size ${out.length}`)

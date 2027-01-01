@@ -7,7 +7,9 @@ import { ADAPTIVE_YOUNG_STEPS, adaptiveMasking } from './adaptive.js'
 import { isMasked } from './mask-markers.js'
 import { maskResults } from './mask-results.js'
 import { staleToolResults } from './stale-results.js'
-import { DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS, supersededReads, toolCallsById, toolNameForCalls } from './reads.js'
+import { DEFAULT_READ_TOOLS, DEFAULT_WRITE_TOOLS } from './tool-names.js'
+import { supersededReads } from './superseded-reads.js'
+import { toolCallsById, toolNameForCalls } from './tool-calls.js'
 import { FALLBACK_BATCH_TOKENS, NOTHING_MASKED, isMaskingOff, sumOf } from './masking-shared.js'
 
 /** Turn a per-class afterSteps multiplier into concrete per-class thresholds. */

@@ -72,7 +72,7 @@ import { capBashDecision } from '../src/bash-output/cap-bash-decision.js'
   assert.ok(out.content[0].text.length < 5000, 'isError result capped')
 
   // marker no longer claims sandbox /tmp
-  const { capBashText } = await import('../src/masking/reads.js')
+  const { capBashText } = await import('../src/bash-output/cap-bash-text.js')
   assert.ok(!/sandbox|its \/tmp is separate/.test(capBashText('z'.repeat(9000), 2000, '/h/o.txt')))
 
   // trace path

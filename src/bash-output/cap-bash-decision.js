@@ -1,5 +1,5 @@
 import { record } from '../infra/ledger.js'
-import { capBashText } from '../masking/reads.js'
+import { capBashText } from './cap-bash-text.js'
 import { saveFullOutput } from './full-output-store.js'
 
 /**

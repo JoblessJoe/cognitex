@@ -288,7 +288,7 @@ import { readFileSync } from 'node:fs'
   const { normalizeValue } = await import('../src/loop-guard/call-keys.js')
   const { createGuardRegistry } = await import('../src/loop-guard/guard-registry.js')
   const { applyLoopGuard: apply } = await import('../src/loop-guard/loop-guard-hooks.js')
-  const { MUTATING_TOOLS, DEFAULT_WRITE_TOOLS: wt } = await import('../src/masking/reads.js')
+  const { MUTATING_TOOLS, DEFAULT_WRITE_TOOLS: wt } = await import('../src/masking/tool-names.js')
   const bash = command => ({ command })
 
   // B1: sed -i then npm test x3 must not deny.

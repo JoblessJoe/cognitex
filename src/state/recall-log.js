@@ -1,5 +1,5 @@
 import { loadRecallLogSnapshot, saveRecallLogSnapshot } from '../masking/adaptive.js'
-import { toolCallsById, toolNameForCalls } from '../masking/reads.js'
+import { toolCallsById, toolNameForCalls } from '../masking/tool-calls.js'
 import { stepOf } from '../infra/ledger.js'
 
 /** Max entries in the in-memory recall log; the oldest are evicted when it grows past this. */

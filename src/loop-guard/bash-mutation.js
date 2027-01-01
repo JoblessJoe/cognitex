@@ -1,4 +1,4 @@
-import { MUTATING_TOOLS } from '../masking/reads.js'
+import { MUTATING_TOOLS } from '../masking/tool-names.js'
 
 /**
  * Tools whose success means the world changed: they clear the loop state.
