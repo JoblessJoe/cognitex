@@ -8,7 +8,7 @@ import { join } from 'node:path'
 // apply() wiring: the plugin's listeners leave ledger entries (mask/curate paths are covered by unit tests above).
 {
   const { apply, queueNotice } = await import('../index.js')
-  const { ledgerPath } = await import('../ledger.js')
+  const { ledgerPath } = await import('../src/infra/ledger.js')
   const handlers = {}
   const self = {
     on(event, fn) { (handlers[event] ??= []).push(fn) },

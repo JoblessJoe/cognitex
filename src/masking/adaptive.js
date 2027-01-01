@@ -20,8 +20,8 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { writeFileSafe, cognitexHome } from './safefs.js'
-import { record, errData } from './ledger.js'
+import { writeFileSafe, cognitexHome } from '../infra/safe-fs.js'
+import { record, errData } from '../infra/ledger.js'
 
 /** Minimum class samples before we trust the signal for that class. */
 export const ADAPTIVE_DEFAULT_MIN_SAMPLES = 3

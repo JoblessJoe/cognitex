@@ -1,7 +1,7 @@
 import './helpers/test-home.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCTION, CORE_INSTRUCTION_MARKER } from '../terse-summary.js'
+import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCTION, CORE_INSTRUCTION_MARKER } from '../src/compaction/terse-summary.js'
 
 // terse compaction instruction: swap only touches a compaction call whose final
 // user message is the core instruction; the terse text keeps the 8 sections +
@@ -67,7 +67,7 @@ import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCT
 // W10: terse-summary canary — warns once when compaction requests flow but
 // none matched the marker; stays quiet while some match.
 {
-  const { createTerseCanary } = await import('../terse-summary.js')
+  const { createTerseCanary } = await import('../src/compaction/terse-summary.js')
   const state = { compactionRequests: 0, unmatched: 0, warned: false }
   let warns = 0
   const canary = createTerseCanary({ threshold: 3, warn: () => { warns += 1 }, readState: () => state })
@@ -80,7 +80,7 @@ import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCT
   assert.equal(canary.check(), false, 'warn only once')
   // The wrapper chain counts: a compaction request with the wrong marker
   // bumps the module canary; the right marker does not.
-  const { installTerseSummarizer, terseCanaryState, CORE_INSTRUCTION_MARKER } = await import('../terse-summary.js')
+  const { installTerseSummarizer, terseCanaryState, CORE_INSTRUCTION_MARKER } = await import('../src/compaction/terse-summary.js')
   const before = { ...terseCanaryState() }
   const seen = []
   const llm = { stream: options => { seen.push(options); return 'ok' } }
@@ -98,8 +98,8 @@ import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCT
 
 // Terse swap, notices, loop guard: nothing silent.
 {
-  const { installTerseSummarizer: install, TERSE_COMPACTION_INSTRUCTION: TERSE, CORE_INSTRUCTION_MARKER: MARK, TERSE_VARIANT } = await import('../terse-summary.js')
-  const { sha256, ledgerPath } = await import('../ledger.js')
+  const { installTerseSummarizer: install, TERSE_COMPACTION_INSTRUCTION: TERSE, CORE_INSTRUCTION_MARKER: MARK, TERSE_VARIANT } = await import('../src/compaction/terse-summary.js')
+  const { sha256, ledgerPath } = await import('../src/infra/ledger.js')
   const calls = []
   const llm = { stream: o => { calls.push(o); return (async function* () {})() } }
   install({ get: () => llm }, true)
@@ -114,7 +114,7 @@ import { swapTerseInstruction, installTerseSummarizer, TERSE_COMPACTION_INSTRUCT
 }
 
 {
-  const { installTerseSummarizer: inst, uninstallTerseSummarizer: uninst, TERSE_COMPACTION_INSTRUCTION: T, terseCanaryState: cs } = await import('../terse-summary.js')
+  const { installTerseSummarizer: inst, uninstallTerseSummarizer: uninst, TERSE_COMPACTION_INSTRUCTION: T, terseCanaryState: cs } = await import('../src/compaction/terse-summary.js')
   assert.ok(!T.startsWith('- '), 'no stray leading bullet')
   assert.match(T, /language of the conversation/)
   assert.doesNotMatch(T, /concise English/)

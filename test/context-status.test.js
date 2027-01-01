@@ -1,6 +1,6 @@
 import './helpers/test-home.js'
 import assert from 'node:assert/strict'
-import { summarizeContextUsage } from '../context-status.js'
+import { summarizeContextUsage } from '../src/context/context-usage.js'
 import { bigOutputsLine, contextStatusAction } from '../index.js'
 
 console.log('8) context_status: no projection state (service not mounted) -> unavailable...')

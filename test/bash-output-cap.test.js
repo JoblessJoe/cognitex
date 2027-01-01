@@ -65,7 +65,7 @@ console.log('bash: cap hook decision transform never throws, caps when it should
 
 // bash cap: head + tail kept, middle cut, pointer to saved file
 {
-  const { BASH_ERROR_TAIL_LINES, BASH_ERROR_LINE_PATTERN, capBashText } = await import('../reads.js')
+  const { BASH_ERROR_TAIL_LINES, BASH_ERROR_LINE_PATTERN, capBashText } = await import('../src/masking/reads.js')
   const text = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n') + '\nERROR: boom exit 1'
   const out = capBashText(text, 4000, '/tmp/x.txt')
   assert.ok(out.length < 4300, `capped size ${out.length}`)
@@ -115,7 +115,7 @@ console.log('bash: cap hook decision transform never throws, caps when it should
 // Bash cap keeps the full output with the session (not 48h /tmp) and ledgers it.
 {
   const { statSync: st } = await import('node:fs')
-  const { ledgerPath, sha256 } = await import('../ledger.js')
+  const { ledgerPath, sha256 } = await import('../src/infra/ledger.js')
   const { reapOutputTree, OUTPUTS_MAX_AGE_MS, ANCHOR_MAX_AGE_MS: anchorAge } = await import('../index.js')
   const big = Array.from({ length: 900 }, (_, i) => `line ${i} ${'x'.repeat(20)}`).join('\n')
   const exec = { name: 'bash', callId: 'call/42', agent: { session: { id: 'out-sess' } } }

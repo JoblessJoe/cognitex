@@ -26,9 +26,9 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { writeFileSafe } from './safefs.js'
+import { writeFileSafe } from '../infra/safe-fs.js'
 import { dirname, join } from 'node:path'
-import { record, errData } from './ledger.js'
+import { record, errData } from '../infra/ledger.js'
 
 /** Max chars of the first user message kept as the verbatim goal. */
 export const GOAL_MAX_CHARS = 2_000

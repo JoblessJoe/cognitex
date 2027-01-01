@@ -34,9 +34,9 @@
  * and agent/pre-step (reset on a fresh user message).
  */
 
-import { record, errData } from './ledger.js'
-import { MUTATING_TOOLS } from './reads.js'
-import { maskedRecallIdForCall } from './mask.js'
+import { record, errData } from '../infra/ledger.js'
+import { MUTATING_TOOLS } from '../masking/reads.js'
+import { maskedRecallIdForCall } from '../masking/mask.js'
 
 /**
  * Tools whose success means the world changed: they clear the loop state.

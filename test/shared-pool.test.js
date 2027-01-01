@@ -1,6 +1,6 @@
 import './helpers/test-home.js'
 import assert from 'node:assert/strict'
-import { poolPressure, sharedWindow, withWindow } from '../shared-pool.js'
+import { poolPressure, sharedWindow, withWindow } from '../src/context/shared-pool.js'
 
 {
   const q = { provider: 'llamacpp', model: 'q' }
@@ -47,7 +47,7 @@ console.log('shared-pool: per-chat share of one KV pool...')
 }
 
 {
-  const { expireBusy, CHAT_BUSY_TTL_MS } = await import('../shared-pool.js')
+  const { expireBusy, CHAT_BUSY_TTL_MS } = await import('../src/context/shared-pool.js')
   const chats = new Map([['ghost', { busy: true, at: 0 }], ['live', { busy: true, at: 1_000_000 + CHAT_BUSY_TTL_MS - 1000 }], ['idle', { busy: false, at: 0 }]])
   const expired = []
   expireBusy(chats, 1_000_000 + CHAT_BUSY_TTL_MS, undefined, id => expired.push(id))

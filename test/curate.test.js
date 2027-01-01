@@ -1,8 +1,8 @@
 import './helpers/test-home.js'
 import { makeLiveSession, toolResult, step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { curateCandidates, gateCurate, isMasked, MASK_TAG, maskResults, textChars } from '../mask.js'
-import { recallToolOutput } from '../recall.js'
+import { curateCandidates, gateCurate, isMasked, MASK_TAG, maskResults, textChars } from '../src/masking/mask.js'
+import { recallToolOutput } from '../src/masking/recall.js'
 import { splitCurateIds, CURATE_MAX_IDS } from '../index.js'
 
 console.log('curate: resolves ids, size-gates, batch-gates, masks via recall machinery...')
@@ -123,7 +123,7 @@ console.log('curate: a stale-round id (masked, then compacted away) resolves, no
 
   // resolveRecallId: transitive — true for a masked id whose replacement is on
   // the surface (the common case), false for a seq that is not a tool result.
-  const { resolveRecallId } = await import('../mask.js')
+  const { resolveRecallId } = await import('../src/masking/mask.js')
   const onSurface = makeLiveSession([
     { type: 'system/message' }, // 0
     toolResult('x'.repeat(5000)), // 1

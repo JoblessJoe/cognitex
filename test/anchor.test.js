@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, utimesSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DEFAULT_SUMMARY_HINTS } from '../prompt-trim.js'
+import { DEFAULT_SUMMARY_HINTS } from '../src/context/prompt-trim.js'
 import { compactionAnchorText } from '../index.js'
 
 // anchor: goal capture, file render/preserve, injection, stall tracker
@@ -14,7 +14,7 @@ import { compactionAnchorText } from '../index.js'
     parseAnchorSections, renderAnchorFile, renderAnchorInjection, replaceAnchorSection,
     writeAnchorFile, readAnchorFile, createStallTracker,
     SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_CURRENT, SEC_DECISIONS,
-  } = await import('../anchor.js')
+  } = await import('../src/anchor/anchor.js')
 
   const userMsg = (text, source) => ({
     type: 'user/message',
@@ -163,7 +163,7 @@ import { compactionAnchorText } from '../index.js'
 
 // anchor fixes: checkpoint preamble is never the goal; re-render never stacks headings
 {
-  const { firstUserText, renderAnchorFile, parseAnchorSections, SEC_GOAL } = await import('../anchor.js')
+  const { firstUserText, renderAnchorFile, parseAnchorSections, SEC_GOAL } = await import('../src/anchor/anchor.js')
   const um = (text, source) => ({
     type: 'user/message',
     data: { message: { role: 'user', content: [{ type: 'text', text }], ...(source ? { source } : {}) } },
@@ -189,7 +189,7 @@ import { compactionAnchorText } from '../index.js'
 
 // anchor: all harness-injected source kinds are skipped when finding the goal
 {
-  const { firstUserText } = await import('../anchor.js')
+  const { firstUserText } = await import('../src/anchor/anchor.js')
   const um = (text, source) => ({
     type: 'user/message',
     data: { message: { role: 'user', content: [{ type: 'text', text }], ...(source ? { source } : {}) } },
@@ -214,7 +214,7 @@ console.log('anchor research-gap tests ok')
 // anchor: a checkpoint is recognized structurally (source kind), not only by
 // its text framing; and an explicitly human `user` source wins the allowlist.
 {
-  const { firstUserText } = await import('../anchor.js')
+  const { firstUserText } = await import('../src/anchor/anchor.js')
   const um = (text, source) => ({
     type: 'user/message',
     data: { message: { role: 'user', content: [{ type: 'text', text }], ...(source ? { source } : {}) } },
@@ -256,8 +256,8 @@ console.log('anchor research-gap tests ok')
 
 // B3: firstUserText never returns an anchor injection, not even as fallback.
 {
-  const { firstUserText } = await import('../anchor.js')
-  const { ANCHOR_NOTICE } = await import('../anchor.js')
+  const { firstUserText } = await import('../src/anchor/anchor.js')
+  const { ANCHOR_NOTICE } = await import('../src/anchor/anchor.js')
   const anchorOnly = makeLiveSession([{
     type: 'user/message',
     data: { message: { role: 'user', content: [{ type: 'text', text: `${ANCHOR_NOTICE} Goal: paraphrased goal.` }], source: { kind: 'cognitex-anchor' } } },
@@ -274,7 +274,7 @@ console.log('anchor research-gap tests ok')
 // B8: anchor writes are atomic (no .tmp left behind) and the reaper also
 // reaps orphaned tmp files (B10 companion).
 {
-  const { writeAnchorFile, readAnchorFile } = await import('../anchor.js')
+  const { writeAnchorFile, readAnchorFile } = await import('../src/anchor/anchor.js')
   const { reapAnchorFiles, ANCHOR_MAX_AGE_MS } = await import('../index.js')
   const dir = mkdtempSync(join(tmpdir(), 'cognitex-atomic-'))
   const path = join(dir, 'session-x.md')
@@ -295,7 +295,7 @@ console.log('anchor research-gap tests ok')
 
 // F1: replaceAnchorSection edits one section, refuses the Goal, keeps order.
 {
-  const { replaceAnchorSection, renderAnchorFile, parseAnchorSections, sectionBody, SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_DECISIONS } = await import('../anchor.js')
+  const { replaceAnchorSection, renderAnchorFile, parseAnchorSections, sectionBody, SEC_GOAL, SEC_WHY, SEC_SUCCESS, SEC_DECISIONS } = await import('../src/anchor/anchor.js')
   const base = renderAnchorFile({ existing: null, goalText: 'the verbatim goal', todos: [{ content: 'do the thing', status: 'in_progress' }], step: 3, now: 0 })
   assert.match(base, /the verbatim goal/)
   // Goal is refused.
@@ -321,7 +321,7 @@ console.log('anchor research-gap tests ok')
 
 // F7: subagent lineage lands in the preamble and survives re-renders.
 {
-  const { renderAnchorFile, parseAnchorSections } = await import('../anchor.js')
+  const { renderAnchorFile, parseAnchorSections } = await import('../src/anchor/anchor.js')
   const first = renderAnchorFile({ existing: null, goalText: 'child goal', todos: null, step: 1, now: 0, lineage: 'parent-session-42' })
   assert.match(first, /- parent session: parent-session-42/, 'lineage written')
   // Re-render WITHOUT the lineage param: the preamble line must survive.
@@ -336,7 +336,7 @@ console.log('anchor research-gap tests ok')
 
 // workstream B: goal follows the user; checkpoint phrase; file modes
 {
-  const A = await import('../anchor.js')
+  const A = await import('../src/anchor/anchor.js')
   const { renderAnchorFile, renderAnchorInjection, firstUserText, latestHumanMessage, isRedirect, writeAnchorFile } = A
   const um = (text, kind) => ({ type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text }], source: { kind } } } })
   const mk = msgs => ({ surface: { nodes: msgs.map((_, i) => i) }, eventAt: s => msgs[s], deriveEventMessage: e => e.data.message })

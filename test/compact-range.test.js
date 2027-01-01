@@ -1,6 +1,6 @@
 import './helpers/test-home.js'
 import assert from 'node:assert/strict'
-import { compactRange } from '../compact.js'
+import { compactRange } from '../src/compaction/compact-range.js'
 
 // compactRange: never writes to the session before compacting (PR #1).
 // A message appended mid-tool-call breaks tool_calls -> tool pairing.

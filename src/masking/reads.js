@@ -17,7 +17,7 @@
  */
 
 import { posix, resolve } from 'node:path'
-import { record, errData } from './ledger.js'
+import { record, errData } from '../infra/ledger.js'
 
 /** One key per file: strips `./` and `//`, resolves against `cwd` when known (B15). */
 export function normalizePath(path, cwd) {

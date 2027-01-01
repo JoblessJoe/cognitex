@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict'
 import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { maskResults } from './mask.js'
-import { labelSurfaceInjections } from './attribution.js'
+import { maskResults } from './src/masking/mask.js'
+import { labelSurfaceInjections } from './src/context/attribution.js'
 import { mkdtempSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 process.env.COGNITEX_HOME = mkdtempSync(join(tmpdir(), 'cognitex-real-'))
-const ledger = await import('./ledger.js')
+const ledger = await import('./src/infra/ledger.js')
 
 const SRC = process.env.DSH_SRC ?? process.env.DSH_SRC
 const imp = p => import(pathToFileURL(`${SRC}/packages/${p}/src/index.ts`).href)

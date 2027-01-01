@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 // models stop reading repeated injections ("the user sent the same message
 // for the 5th time") as user messages. See attribution.js + BUGS.md 2026-12-22.
 {
-  const { needsNoticeLabel, labelMessage, labelSurfaceInjections, noticePrefix, NOT_FROM_USER_MARKER } = await import('../attribution.js')
+  const { needsNoticeLabel, labelMessage, labelSurfaceInjections, noticePrefix, NOT_FROM_USER_MARKER } = await import('../src/context/attribution.js')
   const msg = (kind, text) => ({ role: 'user', source: kind === undefined ? undefined : { kind }, content: [{ type: 'text', text }] })
 
   // Which messages need the label.

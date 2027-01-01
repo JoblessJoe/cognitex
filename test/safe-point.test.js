@@ -1,7 +1,7 @@
 import './helpers/test-home.js'
 import { step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { completedCount, finishedStep, overSafePointRatio } from '../safe-point.js'
+import { completedCount, finishedStep, overSafePointRatio } from '../src/compaction/safe-point.js'
 
 console.log('safe-point: completed count, step detection, ratio gate...')
 {
@@ -21,7 +21,7 @@ console.log('safe-point: completed count, step detection, ratio gate...')
 
 // ---- Workstream E: compaction cooldown, ghost busy, LRU, merge-on-save, terse restore ----
 {
-  const { createCompactionGate, ABSOLUTE_BACKSTOP_RATIO } = await import('../safe-point.js')
+  const { createCompactionGate, ABSOLUTE_BACKSTOP_RATIO } = await import('../src/compaction/safe-point.js')
   // 32k window, big fixed prompt: usage stays over the ratio after every compaction (frees ~5%).
   // Driven like the pre-step: tick every step; compact when over ratio and the gate allows.
   const gate = createCompactionGate()

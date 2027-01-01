@@ -7,7 +7,7 @@ import { join, dirname } from 'node:path'
 
 // ---- ledger (workstream A) ------------------------------------------------
 {
-  const { record, formatEntry, sha256, ledgerPath, setAppender, PLUGIN_VERSION } = await import('../ledger.js')
+  const { record, formatEntry, sha256, ledgerPath, setAppender, PLUGIN_VERSION } = await import('../src/infra/ledger.js')
   setAppender(null)
   const e = formatEntry('mask', { reason: 'stale', step: 7, tokensBefore: 100, tokensAfter: 10, before: 'abc', after: 'x' }, { sessionId: 's1' })
   assert.equal(e.type, 'cognitex/intervention')

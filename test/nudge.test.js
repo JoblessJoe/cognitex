@@ -2,7 +2,7 @@ import './helpers/test-home.js'
 import { step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
 import { snapshot } from '../index.js'
-import { nextNudge } from '../nudge.js'
+import { nextNudge } from '../src/context/nudge.js'
 
 {
   const o = { threshold: 0.8, within: 0.15, step: 0.05 }

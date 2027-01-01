@@ -15,7 +15,7 @@
  * are COPY-ONLY. Everything else stays byte-identical to the core text.
  */
 
-import { record, sha256 } from './ledger.js'
+import { record, sha256 } from '../infra/ledger.js'
 
 /** Name of the instruction variant this plugin sends instead of the core one. */
 export const TERSE_VARIANT = 'terse-v1'

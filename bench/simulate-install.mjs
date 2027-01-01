@@ -83,9 +83,9 @@ for (const peer of PEERS) {
 }
 check('tarball unpacks with an entry point', () => {
   assert.ok(existsSync(join(pkgDir, 'index.js')), 'index.js missing from tarball')
-  assert.ok(existsSync(join(pkgDir, 'anchor.js')), 'anchor.js missing from tarball')
-  assert.ok(existsSync(join(pkgDir, 'loop-guard.js')), 'loop-guard.js missing from tarball')
-  assert.ok(existsSync(join(pkgDir, 'terse-summary.js')), 'terse-summary.js missing from tarball')
+  assert.ok(existsSync(join(pkgDir, 'src/anchor/anchor.js')), 'src/anchor/anchor.js missing from tarball')
+  assert.ok(existsSync(join(pkgDir, 'src/loop-guard/loop-guard.js')), 'src/loop-guard/loop-guard.js missing from tarball')
+  assert.ok(existsSync(join(pkgDir, 'src/compaction/terse-summary.js')), 'src/compaction/terse-summary.js missing from tarball')
 })
 
 // --- 3-4. import from the unpacked copy (the files[] regression check) -----
@@ -272,7 +272,7 @@ const makeRes = () => {
 delete services.connection
 
 // --- 8. terse swap live, then disabled via config ---------------------------
-const { CORE_INSTRUCTION_MARKER } = await import(join(pkgDir, 'terse-summary.js'))
+const { CORE_INSTRUCTION_MARKER } = await import(join(pkgDir, 'src/compaction/terse-summary.js'))
 const corePrompt = { purpose: 'compaction', messages: [{ role: 'user', content: `${CORE_INSTRUCTION_MARKER} summarize the conversation` }] }
 services.llm.stream(corePrompt)
 check('terse compaction instruction swap is live on llm.stream', () => {

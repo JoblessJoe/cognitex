@@ -20,7 +20,7 @@
 
 import { originalToolResult, parseSeq } from './recall.js'
 import { toolCallsById, toolNameForCalls } from './reads.js'
-import { record, errData, sha256 } from './ledger.js'
+import { record, errData, sha256 } from '../infra/ledger.js'
 
 /** Opening of the stale-output marker. */
 export const MASK_TAG = '[cognitex: older tool output hidden'

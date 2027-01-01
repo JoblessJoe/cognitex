@@ -1,6 +1,6 @@
 import './helpers/test-home.js'
 import assert from 'node:assert/strict'
-import { corePolicy, headroomCappedTrigger } from '../headroom.js'
+import { corePolicy, headroomCappedTrigger } from '../src/compaction/headroom.js'
 
 console.log('headroom: default 65k headroom caps the trigger on small windows...')
 {

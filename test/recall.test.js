@@ -1,8 +1,8 @@
 import './helpers/test-home.js'
 import { makeLiveSession, toolResult, step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { liveRecallIds, MASK_TAG, maskResults, textChars } from '../mask.js'
-import { recallToolOutput } from '../recall.js'
+import { liveRecallIds, MASK_TAG, maskResults, textChars } from '../src/masking/mask.js'
+import { recallToolOutput } from '../src/masking/recall.js'
 import { rehydrationHint } from '../index.js'
 
 console.log('13b) rehydration: liveRecallIds lists masked ids, capped oldest-first; hint text...')
@@ -55,8 +55,8 @@ console.log('13b) rehydration: liveRecallIds lists masked ids, capped oldest-fir
 
 // B11: liveRecallIds ignores prose quotes of the recall phrase.
 {
-  const { liveRecallIds } = await import('../mask.js')
-  const { MASK_TAG, RECALL_HINT } = await import('../mask.js')
+  const { liveRecallIds } = await import('../src/masking/mask.js')
+  const { MASK_TAG, RECALL_HINT } = await import('../src/masking/mask.js')
   const quoting = makeLiveSession([
     { type: 'assistant/message', data: { message: { role: 'assistant', content: [] } } },
     { type: 'tool/result', data: { message: { role: 'tool', content: [
@@ -74,7 +74,7 @@ console.log('13b) rehydration: liveRecallIds lists masked ids, capped oldest-fir
 
 // B9: recall paging + room cap
 {
-  const { recallToolOutput: recall, MAX_RECALL_CHARS } = await import('../recall.js')
+  const { recallToolOutput: recall, MAX_RECALL_CHARS } = await import('../src/masking/recall.js')
   const body = Array.from({ length: 100 }, (_, i) => `line ${i}`).join('\n') // ~ 790 chars
   const s = makeLiveSession([toolResult(body)])
   const a = recall(s, '0', { limit: 100 })

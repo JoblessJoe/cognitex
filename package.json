@@ -73,28 +73,9 @@
   },
   "files": [
     "index.js",
-    "anchor.js",
-    "compact.js",
-    "loop-guard.js",
-    "terse-summary.js",
-    "select-range.js",
-    "context-status.js",
-    "safe-point.js",
-    "headroom.js",
-    "engine-tune.js",
-    "mask.js",
-    "adaptive.js",
-    "recall.js",
-    "reads.js",
-    "prompt-trim.js",
+    "src",
     "cordis.patch.yml",
     "icon.svg",
-    "shared-pool.js",
-    "client.js",
-    "nudge.js",
-    "ledger.js",
-    "safefs.js",
-    "attribution.js",
     "DETAILS.md"
   ],
   "scripts": {
@@ -115,7 +96,7 @@
   },
   "exports": {
     ".": "./index.js",
-    "./client": "./client.js",
+    "./client": "./src/client/client.js",
     "./package.json": "./package.json"
   }
 }

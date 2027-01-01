@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 
 // loop-guard v2: near-dups, warn->deny escalation, alternation, error-blind
 {
-  const { createLoopGuard, normalizeValue, alternatingTailLen } = await import('../loop-guard.js')
+  const { createLoopGuard, normalizeValue, alternatingTailLen } = await import('../src/loop-guard/loop-guard.js')
 
   // normalizeValue: trailing punctuation/whitespace and ./ collapse; interior && preserved.
   assert.equal(normalizeValue('git status;  '), 'git status', 'trailing ; and spaces collapse')
@@ -85,7 +85,7 @@ import { readFileSync } from 'node:fs'
 // alternationMin long, not only at 6+ (a 4-5 run hitting the strike deny is
 // exactly when the model needs the "you are cycling" steer).
 {
-  const { createLoopGuard } = await import('../loop-guard.js')
+  const { createLoopGuard } = await import('../src/loop-guard/loop-guard.js')
   const g = createLoopGuard()
   let res
   for (const call of [['grep', { pattern: 'alpha' }], ['grep', { pattern: 'beta' }], ['grep', { pattern: 'alpha' }], ['grep', { pattern: 'beta' }], ['grep', { pattern: 'alpha' }]]) {
@@ -104,7 +104,7 @@ import { readFileSync } from 'node:fs'
 // B1: loop guard never counts an ignored (zero-arg) tool — context_status
 // repeated after every finished step must not trip warn/deny.
 {
-  const { createLoopGuard } = await import('../loop-guard.js')
+  const { createLoopGuard } = await import('../src/loop-guard/loop-guard.js')
   const g = createLoopGuard()
   for (let i = 0; i < 10; i += 1) {
     const r = g.observe('context_status', {})
@@ -126,7 +126,7 @@ import { readFileSync } from 'node:fs'
 // W13: the guard registry survives a remount (same registry, new ctx) —
 // strikes accumulated before a settings change still deny after it.
 {
-  const { createGuardRegistry, apply } = await import('../loop-guard.js')
+  const { createGuardRegistry, apply } = await import('../src/loop-guard/loop-guard.js')
   const fakeCtx = () => {
     const handlers = {}
     return {
@@ -163,7 +163,7 @@ import { readFileSync } from 'node:fs'
 // W11: a successful call to a tool soft-clears that tool's dead keys (and
 // failure tallies); other tools' dead keys stay dead.
 {
-  const { createLoopGuard } = await import('../loop-guard.js')
+  const { createLoopGuard } = await import('../src/loop-guard/loop-guard.js')
   const g = createLoopGuard({ errorRepeats: 2 })
   const deadCall = { command: 'cat missing.txt' }
   g.observe('bash', deadCall); g.reportResult('bash', deadCall, true)
@@ -187,7 +187,7 @@ import { readFileSync } from 'node:fs'
 // tally driven by result.isError, containment of a throwing listener, and
 // the pre-step reset on a fresh user message.
 {
-  const { createGuardRegistry, apply } = await import('../loop-guard.js')
+  const { createGuardRegistry, apply } = await import('../src/loop-guard/loop-guard.js')
   const fakeCtx = () => {
     const handlers = {}
     // Mirrors cordis's waterfall. Listener arity is per event: pre-execute /
@@ -262,8 +262,8 @@ import { readFileSync } from 'node:fs'
 }
 
 {
-  const { createGuardRegistry, apply } = await import('../loop-guard.js')
-  const { ledgerPath } = await import('../ledger.js')
+  const { createGuardRegistry, apply } = await import('../src/loop-guard/loop-guard.js')
+  const { ledgerPath } = await import('../src/infra/ledger.js')
   const handlers = {}
   const ctx = { on: (ev, fn) => { (handlers[ev] ??= []).push(fn) } }
   apply(ctx, { warnOn: 2, denyOn: 3 }, createGuardRegistry())
@@ -280,8 +280,8 @@ import { readFileSync } from 'node:fs'
 // loop-guard fixes (workstream C): bash classification, per-call warns, quoted
 // whitespace, masked-output deny text, shared mutating-tool list.
 {
-  const { createLoopGuard, normalizeValue, createGuardRegistry, apply } = await import('../loop-guard.js')
-  const { MUTATING_TOOLS, DEFAULT_WRITE_TOOLS: wt } = await import('../reads.js')
+  const { createLoopGuard, normalizeValue, createGuardRegistry, apply } = await import('../src/loop-guard/loop-guard.js')
+  const { MUTATING_TOOLS, DEFAULT_WRITE_TOOLS: wt } = await import('../src/masking/reads.js')
   const bash = command => ({ command })
 
   // B1: sed -i then npm test x3 must not deny.

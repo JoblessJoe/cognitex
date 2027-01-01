@@ -1,6 +1,6 @@
 import './helpers/test-home.js'
 import assert from 'node:assert/strict'
-import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSummaryHints } from '../prompt-trim.js'
+import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSummaryHints } from '../src/context/prompt-trim.js'
 
 console.log('15) T7: summaryHints — compaction guidance section injected after trim...')
 {

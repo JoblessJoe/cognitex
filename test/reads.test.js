@@ -1,9 +1,9 @@
 import './helpers/test-home.js'
 import { makeLiveSession } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { isMasked, maskResults } from '../mask.js'
-import { capReadText, readRange, supersededReads } from '../reads.js'
-import { recallToolOutput } from '../recall.js'
+import { isMasked, maskResults } from '../src/masking/mask.js'
+import { capReadText, readRange, supersededReads } from '../src/masking/reads.js'
+import { recallToolOutput } from '../src/masking/recall.js'
 
 console.log('reads: range parse and line-boundary cap...')
 {
@@ -56,7 +56,7 @@ console.log('reads: outdated copies found, newest kept...')
 
 // reads: configurable read/write tool names (read cap no longer assumes 'read')
 {
-  const { isReadToolName, isWriteToolName, DEFAULT_READ_TOOLS } = await import('../reads.js')
+  const { isReadToolName, isWriteToolName, DEFAULT_READ_TOOLS } = await import('../src/masking/reads.js')
   assert.ok(isReadToolName('read'), 'default read matches')
   assert.ok(isReadToolName('Read'), 'case-insensitive')
   assert.ok(!isReadToolName('write'), 'write is not read')
@@ -69,7 +69,7 @@ console.log('reads: outdated copies found, newest kept...')
 
 // B9: errorsCap survives a /g regex (no alternating-line skipping).
 {
-  const { capBashText } = await import('../reads.js')
+  const { capBashText } = await import('../src/masking/reads.js')
   // 200 lines, half errors; maxChars small enough that the errors-mode output
   // (100 error lines + last 50) is the SMALLER cut and therefore the one
   // capBashText returns.
@@ -87,7 +87,7 @@ console.log('reads: outdated copies found, newest kept...')
 
 // B15: path normalisation in supersededReads
 {
-  const { supersededReads: sup } = await import('../reads.js')
+  const { supersededReads: sup } = await import('../src/masking/reads.js')
   const lines = n => Array.from({ length: n }, (_, i) => `${i + 1}: ${'c'.repeat(20)}`).join('\n')
   const call = (id, name, file_path) => ({ type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id, name, arguments: { file_path } }] } } })
   const res = (id, text) => ({ type: 'tool/result', data: { message: { role: 'tool', toolCallId: id, content: [{ type: 'text', text }] } } })

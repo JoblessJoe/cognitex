@@ -18,7 +18,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { appendSafe, cognitexHome } from './safefs.js'
+import { appendSafe, cognitexHome } from './safe-fs.js'
 
 export const LEDGER_RECORD_TYPE = 'plugin:cognitex/intervention'
 
@@ -26,7 +26,7 @@ export { cognitexHome }
 
 let version = 'unknown'
 try {
-  version = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version ?? 'unknown'
+  version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version ?? 'unknown'
 } catch { /* ledger-exempt: the ledger itself; version just stays "unknown" */ }
 export const PLUGIN_VERSION = version
 

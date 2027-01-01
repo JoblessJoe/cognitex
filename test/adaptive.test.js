@@ -5,11 +5,11 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { staleToolResults } from '../mask.js'
+import { staleToolResults } from '../src/masking/mask.js'
 
 console.log('14) T6: adaptive masking — recall log steers the mask policy...')
 {
-  const { adaptiveMasking, ADAPTIVE_DEFAULT_MIN_SAMPLES } = await import('../adaptive.js')
+  const { adaptiveMasking, ADAPTIVE_DEFAULT_MIN_SAMPLES } = await import('../src/masking/adaptive.js')
 
   // Pure policy: a never-recalled class (all 0) is biased toward masking; a
   // twice-recalled class (any >=2) is kept visible longer (age gate doubled);
@@ -82,7 +82,7 @@ console.log('14) T6: adaptive masking — recall log steers the mask policy...')
 
 // F2: recall-log snapshot round-trips; corrupt/wrong-shape files start fresh.
 {
-  const { loadRecallLogSnapshot, saveRecallLogSnapshot } = await import('../adaptive.js')
+  const { loadRecallLogSnapshot, saveRecallLogSnapshot } = await import('../src/masking/adaptive.js')
   const dir = mkdtempSync(join(tmpdir(), 'cognitex-snap-'))
   const path = join(dir, 'recall-log.json')
   const entries = [
@@ -112,7 +112,7 @@ console.log('14) T6: adaptive masking — recall log steers the mask policy...')
 
 // maskingFromStats (used for the merge path) agrees with adaptiveMasking.
 {
-  const { adaptiveMasking, maskingFromStats, recallClassStats } = await import('../adaptive.js')
+  const { adaptiveMasking, maskingFromStats, recallClassStats } = await import('../src/masking/adaptive.js')
   const entries = [
     { name: 'bash', count: 0, masked: true },
     { name: 'bash', count: 0, masked: true },
@@ -127,7 +127,7 @@ console.log('14) T6: adaptive masking — recall log steers the mask policy...')
 
 // B10: young entries do not count toward `never`; stats keyed by model
 {
-  const { adaptiveMasking: am } = await import('../adaptive.js')
+  const { adaptiveMasking: am } = await import('../src/masking/adaptive.js')
   const young = [1, 2, 3].map(seq => ({ seq, name: 'read', count: 0, masked: true, step: 10 }))
   assert.deepEqual(am(young, { minSamples: 3, currentStep: 12 }).weightBonus, {}, 'young unrecalled entries are no signal')
   assert.deepEqual(am(young, { minSamples: 3, currentStep: 30 }).weightBonus, { read: 1 }, 'old unrecalled entries count')
@@ -135,7 +135,7 @@ console.log('14) T6: adaptive masking — recall log steers the mask policy...')
   assert.deepEqual(am(legacy, { minSamples: 3, currentStep: 12 }).weightBonus, { read: 1 }, 'step-less (legacy) entries count as old')
   const mixed = [...young.map(e => ({ ...e, step: 0, model: 'a/m1' })), { seq: 9, name: 'read', count: 3, masked: true, step: 0, model: 'a/m2' }]
   assert.deepEqual(am(mixed, { minSamples: 3, currentStep: 50, model: 'a/m1' }).weightBonus, { read: 1 }, 'other model entries ignored')
-  const { saveRecallLogSnapshot, loadRecallLogSnapshot } = await import('../adaptive.js')
+  const { saveRecallLogSnapshot, loadRecallLogSnapshot } = await import('../src/masking/adaptive.js')
   const p = join(COGNITEX_TEST_HOME, 'rl.json')
   saveRecallLogSnapshot([{ seq: 1, name: 'read', count: 0, masked: true, step: 4, model: 'a/m1' }], p)
   assert.deepEqual(loadRecallLogSnapshot(p), [{ seq: 1, name: 'read', count: 0, masked: true, step: 4, model: 'a/m1' }])

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 console.log('14b) T6: parseAdaptiveConfig — strict on unrecognized types...')
 {
   const { parseAdaptiveConfig } = await import('../index.js')
-  const { ADAPTIVE_DEFAULT_MIN_SAMPLES } = await import('../adaptive.js')
+  const { ADAPTIVE_DEFAULT_MIN_SAMPLES } = await import('../src/masking/adaptive.js')
   assert.deepEqual(parseAdaptiveConfig(true), { enabled: true, minSamples: ADAPTIVE_DEFAULT_MIN_SAMPLES }, 'true -> on, default floor')
   assert.deepEqual(parseAdaptiveConfig(undefined), { enabled: true, minSamples: ADAPTIVE_DEFAULT_MIN_SAMPLES }, 'absent -> on, default floor')
   assert.deepEqual(parseAdaptiveConfig(false), { enabled: false, minSamples: ADAPTIVE_DEFAULT_MIN_SAMPLES }, 'false -> off')

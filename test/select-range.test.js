@@ -1,7 +1,7 @@
 import './helpers/test-home.js'
 import { makeSession, alwaysBalanced, neverBalanced } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { selectCompactableRange } from '../select-range.js'
+import { selectCompactableRange } from '../src/compaction/select-range.js'
 
 console.log('1) empty surface -> null...')
 assert.equal(selectCompactableRange(makeSession([]), alwaysBalanced), null)

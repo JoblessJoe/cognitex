@@ -21,7 +21,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TERSE_COMPACTION_INSTRUCTION } from '../terse-summary.js'
+import { TERSE_COMPACTION_INSTRUCTION } from '../src/compaction/terse-summary.js'
 
 const args = process.argv.slice(2)
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt }

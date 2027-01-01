@@ -60,7 +60,7 @@ console.log('12c) compaction count: per-session counter + render...')
   assert.equal(merged.get('shared-id'), 9, 'max wins')
   assert.deepEqual(readdirSync(dir).filter(f => f.includes('.tmp-')), [])
   // recall log: other writer's rows kept, counts max'd
-  const { saveRecallLogSnapshot, loadRecallLogSnapshot } = await import('../adaptive.js')
+  const { saveRecallLogSnapshot, loadRecallLogSnapshot } = await import('../src/masking/adaptive.js')
   const p3 = join(dir, 'recall.json')
   saveRecallLogSnapshot([{ seq: 1, name: 'bash', count: 4, masked: true }, { seq: 2, name: 'read', count: 0, masked: true }], p3)
   saveRecallLogSnapshot([{ seq: 1, name: 'bash', count: 1, masked: true }, { seq: 3, name: 'read', count: 0, masked: true }], p3)

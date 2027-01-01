@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 // B2: goalSurvivedOnSurface must not count our own anchor injections.
 {
   const { goalSurvivedOnSurface } = await import('../index.js')
-  const { ANCHOR_NOTICE } = await import('../anchor.js')
+  const { ANCHOR_NOTICE } = await import('../src/anchor/anchor.js')
   const anchorMsg = text => ({
     type: 'user/message',
     data: { message: { role: 'user', content: [{ type: 'text', text }], source: { kind: 'cognitex-anchor' } } },

@@ -8,8 +8,8 @@ import { join, dirname } from 'node:path'
 // ---- workstream F: files, config, compatibility ---------------------------
 {
   const { mkdtempSync: mk, symlinkSync, lstatSync, writeFileSync: wf, readFileSync: rf, existsSync: ex, mkdirSync: md } = await import('node:fs')
-  const { ensureDir, writeFileSafe, appendSafe } = await import('../safefs.js')
-  const { ledgerPath, record: rec, setLedgerMaxBytes } = await import('../ledger.js')
+  const { ensureDir, writeFileSafe, appendSafe } = await import('../src/infra/safe-fs.js')
+  const { ledgerPath, record: rec, setLedgerMaxBytes } = await import('../src/infra/ledger.js')
   const idx = await import('../index.js')
   const mode = p => lstatSync(p).mode & 0o777
   const root = mk(join(tmpdir(), 'cognitex-f-'))
@@ -68,7 +68,7 @@ import { join, dirname } from 'node:path'
   assert.ok(out.content[0].text.length < 5000, 'isError result capped')
 
   // marker no longer claims sandbox /tmp
-  const { capBashText } = await import('../reads.js')
+  const { capBashText } = await import('../src/masking/reads.js')
   assert.ok(!/sandbox|its \/tmp is separate/.test(capBashText('z'.repeat(9000), 2000, '/h/o.txt')))
 
   // trace path

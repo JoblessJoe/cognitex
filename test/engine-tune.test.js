@@ -1,6 +1,6 @@
 import './helpers/test-home.js'
 import assert from 'node:assert/strict'
-import { tunedConfig, scaledSummaryMaxTokens, scaledSummaryCap } from '../engine-tune.js'
+import { tunedConfig, scaledSummaryMaxTokens, scaledSummaryCap } from '../src/compaction/engine-tune.js'
 
 console.log('engine-tune: shrink headroom + summary cap, keep lower user values...')
 {

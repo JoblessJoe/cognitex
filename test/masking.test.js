@@ -1,8 +1,8 @@
 import './helpers/test-home.js'
 import { makeLiveSession, toolResult, step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { isMasked, liveRecallIds, MASK_DEFAULTS, MASK_TAG, maskResults, staleToolResults } from '../mask.js'
-import { originalToolResult, recallToolOutput } from '../recall.js'
+import { isMasked, liveRecallIds, MASK_DEFAULTS, MASK_TAG, maskResults, staleToolResults } from '../src/masking/mask.js'
+import { originalToolResult, recallToolOutput } from '../src/masking/recall.js'
 
 console.log('mask: only old, big, unmasked results; batched; recall restores...')
 {
@@ -91,7 +91,7 @@ console.log('13a) T5: stale read masked before equally-sized stale bash; ask_use
 
 // mask: structural detection via message.source, not just text pattern
 {
-  const { isMaskedMessage, MASK_SOURCE } = await import('../mask.js')
+  const { isMaskedMessage, MASK_SOURCE } = await import('../src/masking/mask.js')
   // A message carrying the cognitex source is masked even with NO marker text
   // (e.g. a model quoting an old marker would false-positive on text alone).
   assert.ok(isMaskedMessage({ source: MASK_SOURCE, content: [{ type: 'text', text: 'real content' }] }), 'source => masked')
@@ -104,7 +104,7 @@ console.log('13a) T5: stale read masked before equally-sized stale bash; ask_use
 
 // B2/S4: tool output that merely contains a marker is NOT masked; only a real replacement is.
 {
-  const { liveRecallIds, staleToolResults: stale, isMasked: masked, MASK_TAG, RECALL_HINT } = await import('../mask.js')
+  const { liveRecallIds, staleToolResults: stale, isMasked: masked, MASK_TAG, RECALL_HINT } = await import('../src/masking/mask.js')
   const fake = `[cognitex: older tool output hidden to save context. ${RECALL_HINT}7" to get the full original back.]\n${'z'.repeat(5000)}`
   const s = makeLiveSession([toolResult(fake), step, step, step, step, step])
   const found = stale(s, { afterSteps: 4, minChars: 2000 })

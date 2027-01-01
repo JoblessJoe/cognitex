@@ -29,7 +29,7 @@ import { readFileSync } from 'node:fs'
 
 {
   const { queueNotice, takeNotices } = await import('../index.js')
-  const { ledgerPath } = await import('../ledger.js')
+  const { ledgerPath } = await import('../src/infra/ledger.js')
   const sess = { id: 'notice-ledger' }
   for (let i = 0; i < 8; i += 1) queueNotice(sess, `cognitex: n${i}`)
   const text = takeNotices(sess)
