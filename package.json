@@ -98,7 +98,7 @@
     "DETAILS.md"
   ],
   "scripts": {
-    "test": "node test.js",
+    "test": "node test/run-all.js",
     "test:real": "cd ${DSH_SRC:-$HOME/deepseek-harness} && node --import tsx/esm $OLDPWD/test-real-session.mjs"
   },
   "peerDependencies": {
