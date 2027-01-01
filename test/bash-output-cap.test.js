@@ -1,7 +1,7 @@
 import './helpers/test-home.js'
 import { COGNITEX_TEST_HOME } from './helpers/test-home.js'
 import assert from 'node:assert/strict'
-import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, utimesSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS } from '../src/bash-output/output-reaper.js'

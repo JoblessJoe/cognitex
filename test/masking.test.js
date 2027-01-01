@@ -1,7 +1,7 @@
 import './helpers/test-home.js'
 import { makeLiveSession, toolResult, step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { isMasked, liveRecallIds, MASK_DEFAULTS, MASK_TAG, maskResults, staleToolResults } from '../src/masking/mask.js'
+import { MASK_DEFAULTS, MASK_TAG, maskResults, staleToolResults } from '../src/masking/mask.js'
 import { originalToolResult, recallToolOutput } from '../src/masking/recall.js'
 
 console.log('mask: only old, big, unmasked results; batched; recall restores...')

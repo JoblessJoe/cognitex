@@ -1,7 +1,6 @@
 import './helpers/test-home.js'
 import { COGNITEX_TEST_HOME } from './helpers/test-home.js'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { compileBashCapPattern } from '../src/config/config-parsers.js'

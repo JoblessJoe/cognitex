@@ -1,5 +1,4 @@
 import './helpers/test-home.js'
-import { step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

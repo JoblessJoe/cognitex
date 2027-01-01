@@ -1,5 +1,5 @@
 import './helpers/test-home.js'
-import { makeLiveSession, step } from './helpers/session-doubles.js'
+import { makeLiveSession } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, utimesSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'

@@ -1,6 +1,5 @@
 import './helpers/test-home.js'
 import { COGNITEX_TEST_HOME } from './helpers/test-home.js'
-import { step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { join, dirname } from 'node:path'

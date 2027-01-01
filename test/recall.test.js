@@ -1,8 +1,7 @@
 import './helpers/test-home.js'
 import { makeLiveSession, toolResult, step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
-import { liveRecallIds, MASK_TAG, maskResults, textChars } from '../src/masking/mask.js'
-import { recallToolOutput } from '../src/masking/recall.js'
+import { liveRecallIds, maskResults, textChars } from '../src/masking/mask.js'
 import { rehydrationHint } from '../src/compaction/rehydration.js'
 
 console.log('13b) rehydration: liveRecallIds lists masked ids, capped oldest-first; hint text...')

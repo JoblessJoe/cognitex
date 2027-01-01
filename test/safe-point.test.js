@@ -1,5 +1,4 @@
 import './helpers/test-home.js'
-import { step } from './helpers/session-doubles.js'
 import assert from 'node:assert/strict'
 import { completedCount, finishedStep, overSafePointRatio } from '../src/compaction/safe-point.js'
 

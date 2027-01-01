@@ -1,4 +1,4 @@
-import { errData, record } from '../infra/ledger.js'
+import { record } from '../infra/ledger.js'
 
 // Operator notices (2026-12-26 scan, INVISIBLE-OUTPUTS): things the plugin
 // wants the OPERATOR to see — a safety feature died, a write failed,
